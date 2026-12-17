@@ -18,6 +18,7 @@ import {
 } from './scenario/schema'
 import { defaultCacheFile } from './auth/code-cache'
 import { EnvironmentCodeError, EnvironmentCodeResolver } from './auth/environment-codes'
+import { runWithCodeRetry } from './session/code-retry'
 import { driverFromCodegen } from './session/codegen-to-driver'
 import { DriverError } from './session/driver'
 import { ContainerLoadError, runSession } from './session/run-session'
@@ -91,6 +92,7 @@ async function resolveExtras(
         id: spec.id,
         environment: spec.environment,
         authCode: fromEnv,
+        codeSource: 'env',
         authCodeEnv: spec.authCodeEnv,
       })
       continue
@@ -99,7 +101,12 @@ async function resolveExtras(
     console.error(
       `also instrumenting ${spec.id}: environment ${code.environmentName || code.environmentId} (env-${code.environmentId}) code from ${code.source}`,
     )
-    out.push({ id: spec.id, environment: code.environmentId, authCode: code.authCode })
+    out.push({
+      id: spec.id,
+      environment: code.environmentId,
+      authCode: code.authCode,
+      codeSource: code.source,
+    })
   }
   return out
 }
@@ -122,10 +129,14 @@ async function prepare(
       authCode: preview.authCode,
       container: { ...loaded.container, environment: preview.environmentId },
       containers: [
-        { id: loaded.container.id, environment: preview.environmentId, authCode: preview.authCode },
+        {
+          id: loaded.container.id,
+          environment: preview.environmentId,
+          authCode: preview.authCode,
+          codeSource: preview.source,
+        },
         ...(await resolveExtras(loaded, resolver, refresh)),
       ],
-      codeSource: preview.source,
       environmentName: preview.environmentName,
       environmentType: preview.environmentType ?? 'workspace',
     }
@@ -142,10 +153,14 @@ async function prepare(
     authCode: code.authCode,
     container: { ...loaded.container, environment: code.environmentId },
     containers: [
-      { id: loaded.container.id, environment: code.environmentId, authCode: code.authCode },
+      {
+        id: loaded.container.id,
+        environment: code.environmentId,
+        authCode: code.authCode,
+        codeSource: code.source,
+      },
       ...(await resolveExtras(loaded, resolver, refresh)),
     ],
-    codeSource: code.source,
     environmentName: code.environmentName,
     environmentType: code.environmentType,
   }
@@ -168,18 +183,13 @@ async function run(command: RunCommand): Promise<number> {
     recordTo,
     log: (l: string) => console.error(l),
   }
-  let scenario = await prepare(loaded, resolver, command.refresh, command.workspace)
-  let raw
-  try {
-    raw = await runSession(scenario, runOpts)
-  } catch (err) {
-    // A cached code that stopped working means the environment was reauthorized. Try once more.
-    if (!(err instanceof ContainerLoadError) || scenario.codeSource !== 'cache') throw err
-    console.error('container rejected the cached code; refetching it and retrying once')
-    await resolver.invalidate(scenario.container.id, scenario.container.environment)
-    scenario = await prepare(loaded, resolver, true, command.workspace)
-    raw = await runSession(scenario, runOpts)
-  }
+  const { scenario, raw } = await runWithCodeRetry({
+    scenario: await prepare(loaded, resolver, command.refresh, command.workspace),
+    run: (s) => runSession(s, runOpts),
+    invalidate: (id, environment) => resolver.invalidate(id, environment),
+    refetch: () => prepare(loaded, resolver, true, command.workspace),
+    log: runOpts.log,
+  })
   const meta = {
     scenario: { name: scenario.name, startUrl: scenario.startUrl },
     container: { id: scenario.container.id, environment: scenario.container.environment },

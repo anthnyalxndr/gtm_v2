@@ -125,8 +125,20 @@ describe('more than one container (task-20)', () => {
     expect(loaded.authCode).toBe('aaa')
     expect(loaded.authCodes).toEqual({ 'GTM-AAAAAAA': 'aaa', 'GTM-BBBBBBB': 'bbb' })
     expect(runnableFromEnv(loaded).containers).toEqual([
-      { id: 'GTM-AAAAAAA', environment: 2, authCode: 'aaa', authCodeEnv: 'A_CODE' },
-      { id: 'GTM-BBBBBBB', environment: 1, authCode: 'bbb', authCodeEnv: 'B_CODE' },
+      {
+        id: 'GTM-AAAAAAA',
+        environment: 2,
+        authCode: 'aaa',
+        codeSource: 'env',
+        authCodeEnv: 'A_CODE',
+      },
+      {
+        id: 'GTM-BBBBBBB',
+        environment: 1,
+        authCode: 'bbb',
+        codeSource: 'env',
+        authCodeEnv: 'B_CODE',
+      },
     ])
   })
 
