@@ -96,38 +96,12 @@ signature taken from a real export (no data). Display names and thumbnails for t
 from `src/export/templates.ts`; unknown template ids fall back to the id. The authorization
 code is left out of the file unless `--include-auth` is passed on `run`.
 
-## Evidence bundles
-
-`src/evidence` writes a directory a third party can check: dated screenshots, a video, the
-cookie inventory, and a manifest that hashes them. It stands alone; the session runner does not
-call it yet (issue 86). Call order matters:
-
-1. `startEvidence({ dir, label, browser })` creates the directory and refuses one that holds files.
-2. `browser.newContext(contextOptionsFor(dir))` records a `.webm` per page into it.
-3. `snapshot(page, label)` writes a full-page PNG. `cookies(context, pageUrl, label)` writes
-   `<timestamp>-<label>.cookies.json`. Both return the file name.
-4. Close the context, then call `finish()`. It throws while a context it captured from is open.
-   After `browser.close()` or a crash Playwright reports everything closed while ffmpeg is still
-   writing the video, so `finish()` waits up to 30 seconds until each `.webm` is exactly as long
-   as its own header declares (`video.ts`).
-
-- **File names** start with the UTC time in ISO 8601 basic format (`20261216T194800.000Z`),
-  because Windows does not allow the colons of the extended format.
-- **Cookie values never reach disk.** The page URL is stored without its query and fragment,
-  since Google's `_gl` parameter carries cookie values. `expires` is an ISO timestamp, or null
-  for a session cookie.
-- **Party** compares the cookie's domain with the page's registrable domain. Chromium supplies
-  that domain: `registrable-domain.ts` finds the shortest parent domain that accepts a cookie, in
-  a throwaway context whose requests are all answered locally.
-- **`manifest.json`** lists every file except itself. `createdAt` is when the bundle was started.
-
 ## Tech stack
 
 - TypeScript (strict), Node 22, pnpm workspace (`workspace:^` on `@anthnyalxndr/gtm-client`)
 - `playwright` (library, not `@playwright/test`) drives Chromium. `pnpm browsers` downloads it.
-  No unit test needs it. The run-session integration test is skipped unless its auth
-  environment variable is set, and the evidence one is skipped when Chromium is not installed,
-  as in CI.
+  No unit test needs it; the one integration test that does is skipped unless its auth
+  environment variable is set.
 - `zod` validates scenario files and Tag Manager API responses at the boundary
 - Vitest for unit tests. tsx runs the CLI in dev, tsup bundles it.
 - No HTTP server. The entry point is a CLI (`src/index.ts`, bin name `gtm-preview`).
