@@ -13,12 +13,12 @@ export interface FixtureSite {
 }
 
 /**
- * Serve the fixture pages on a free port with the container ids substituted in. The second id
- * is only used by two-containers.html, which exists to exercise a page carrying more than one.
+ * Serve the fixture pages with the container id substituted in. Tests take a free port (`0`), so
+ * two suites never collide and a `PORT` in the shell changes nothing; `pnpm fixture` names one.
  */
 export async function startFixtureSite(
   containerId = 'GTM-FIXTURE',
-  secondContainerId = 'GTM-SECOND',
+  port = 0,
 ): Promise<FixtureSite> {
   const requests: FixtureSite['requests'] = []
   const server: Server = createServer(async (req, res) => {
@@ -28,17 +28,19 @@ export async function startFixtureSite(
     try {
       const html = await readFile(join(root, file), 'utf8')
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      res.end(
-        html.replaceAll('__GTM_ID_2__', secondContainerId).replaceAll('__GTM_ID__', containerId),
-      )
+      res.end(html.replaceAll('__GTM_ID__', containerId))
     } catch {
       res.writeHead(404)
       res.end('not found')
     }
   })
-  await new Promise<void>((resolve) =>
-    server.listen(Number(process.env.PORT ?? 0), '127.0.0.1', resolve),
-  )
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('fixture server did not bind a port')
   return {

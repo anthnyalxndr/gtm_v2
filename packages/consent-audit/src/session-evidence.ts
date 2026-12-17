@@ -1,11 +1,11 @@
 import { readFile, rm } from 'node:fs/promises'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { BrowserContext, BrowserContextOptions, Page } from 'playwright'
 import { contextOptionsFor, startEvidence } from './evidence'
 import type { WatchChoice } from './driver'
 import { choiceOf, choiceWarnings, omittedWarnings, phaseWindows, type Click } from './phases'
-import type { CookieSnapshot, Evidence, Phase, PhaseWindow } from './types'
+import type { CookieSnapshot, Evidence, EvidenceFile, Phase, PhaseWindow } from './types'
 
 /**
  * The script that reports every click the page receives through the binding `name`. It runs
@@ -46,13 +46,25 @@ export interface SessionEvidenceRecorder {
   /** The consent driver has returned. Ends `before-consent` here if no choice was seen. */
   consentDriverDone(): void
   /** Close the context if it is open and write the manifest. */
-  finish(): Promise<{ evidence: Evidence; phases: PhaseWindow[]; warnings: string[] }>
+  finish(): Promise<CapturedEvidence>
   /**
-   * For a run that failed. Close the context and write the manifest for what was captured.
-   * If nothing was, delete the video so the directory is empty again and the same command can
-   * be run into it. Never throws, so the failure that led here stays the one reported.
+   * For a run that failed. Close the context and write the manifest for what was captured, and
+   * return it. If nothing was, delete the video so the directory is empty again and the same
+   * command can be run into it, and return undefined. Never throws, so the failure that led here
+   * stays the one reported; a manifest it could not write is logged and also returns undefined.
    */
-  abandon(log: (line: string) => void): Promise<void>
+  abandon(log: (line: string) => void): Promise<CapturedEvidence | undefined>
+}
+
+/** What a finished bundle holds, for the report. */
+export interface CapturedEvidence {
+  files: Evidence['files']
+  omitted: Evidence['omitted']
+  cookies: Evidence['cookies']
+  /** `manifest.json` itself, hashed after it was written. */
+  manifest: EvidenceFile
+  phases: PhaseWindow[]
+  warnings: string[]
 }
 
 /** Start the evidence bundle of one run. Refuses a directory that is not empty. */
@@ -85,7 +97,7 @@ export async function startSessionEvidence(opts: {
     return bundle.finish({ omitIncomplete: true })
   }
 
-  return {
+  const recorder: SessionEvidenceRecorder = {
     contextOptions: contextOptionsFor(dir),
 
     async attach(opened) {
@@ -122,6 +134,12 @@ export async function startSessionEvidence(opts: {
 
     async finish() {
       const { files, omitted } = await close()
+      const body = await readFile(join(dir, 'manifest.json'))
+      const manifest = {
+        path: 'manifest.json',
+        bytes: body.length,
+        sha256: createHash('sha256').update(body).digest('hex'),
+      }
       const choice = choiceOf(waits)
       const warnings = [
         ...omittedWarnings(omitted),
@@ -131,15 +149,15 @@ export async function startSessionEvidence(opts: {
           choice,
         }),
       ]
-      return { evidence: { dir, files, omitted, cookies }, phases: windows(), warnings }
+      return { files, omitted, cookies, manifest, phases: windows(), warnings }
     },
 
     async abandon(log) {
       try {
         if (wroteFile) {
-          await close()
+          const result = await recorder.finish()
           log(`the evidence captured before the failure is in ${dir}`)
-          return
+          return result
         }
         await context?.close()
         const videos = await Promise.all(pages.map((page) => page.video()?.path()))
@@ -147,6 +165,8 @@ export async function startSessionEvidence(opts: {
       } catch (err) {
         log(`the evidence in ${dir} is unfinished: ${err instanceof Error ? err.message : err}`)
       }
+      return undefined
     },
   }
+  return recorder
 }

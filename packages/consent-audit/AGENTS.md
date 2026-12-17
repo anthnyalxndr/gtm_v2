@@ -37,9 +37,19 @@ consent-audit run <scenario.json> --path none|accept|decline|gpc [--driver <path
   `--path accept` and `--path decline` need `--driver`, a module that clicks the site's banner
   (`scenarios/flows/consent/README.md` explains how to write one). No other path takes one.
 - `--evidence` is a new or empty directory. The command refuses a directory that holds anything.
-- `--out` defaults to `<evidence dir>.report.json` beside the directory, and may not be inside it.
-- Exit codes: 0 for a finished run, 1 for a run that failed or ended early, 2 for a command it
-  could not start (bad arguments, an unreadable scenario, a missing code).
+- `--out` defaults to `<folder>.report.json` beside the evidence directory, and may not be inside
+  it. The directory is resolved first, so `--evidence .` run in `site/ev` writes `site/ev.report.json`.
+- Exit codes, which the step that summarises reports (#94) relies on:
+
+  | Code | Meaning                                                                                 |
+  | ---- | --------------------------------------------------------------------------------------- |
+  | 0    | The run finished and the report is written.                                             |
+  | 1    | The run ended early and the report is written. Its `failed` field says where.           |
+  | 2    | No report was written: the command could not start, or the run failed before capturing. |
+
+  Code 2 covers bad arguments, an unreadable scenario, a missing or unsafe code, an evidence
+  directory that is not empty, a driver module that does not load, and a container rejected
+  before the first capture.
 
 ## How a run uses gtm-preview
 
@@ -59,12 +69,18 @@ The consent driver gets gtm-preview's driver context plus `waitForConsentUpdate(
 (`src/driver.ts`). It is built on `ctx.waitForRecord`: the click is the action, and the first
 `CONSENT_STATE` record with command `update` captured after the click began ends the wait.
 
-A failed consent driver is a failed `afterLoad` hook, so `runSession` resolves with `failedHook`
-set. The command still writes the manifest and the report, with a warning that the run ended
-early, and exits 1. A failed step, a failed flow driver or a rejected container makes
-`runSession` reject, and `beforeClose` does not run. The command then writes the manifest for
-what was captured. When nothing was captured it deletes the video so the directory is empty and
-the same command can run into it again.
+Every run that captured anything ends with a manifest and a report, so a bundle never stands
+without the report that explains it. A run that ended early has `failed` set to the stage, and
+its first warning is "The run ended early: <the redacted error>. The evidence covers only the
+phases captured before that."
+
+- A failed hook, such as a failed consent driver in `afterLoad`, makes `runSession` resolve with
+  `failedHook` set. `failed` is the hook name and `session` is gtm-preview's report.
+- A failed step, a failed flow driver or a rejected container makes `runSession` reject, and
+  `beforeClose` does not run. `failed` is `step`, `driver` or `container`, or `run` for anything
+  else. There is no `session`, and `hits` is empty.
+- When nothing was captured, `runAudit` rejects and writes no report. It deletes the video so the
+  directory is empty and the same command can run into it again.
 
 ## Phases and the click boundary
 
@@ -77,6 +93,10 @@ the same command can run into it again.
 - `before-consent` ends at the last trusted click (`isTrusted`) the page received while
   `waitForConsentUpdate` waited. A scripted click counts only when no trusted one was seen. When no
   click was seen, it ends when the driver returns. Without a driver it ends at its own capture.
+- A wait that fails still counts the clicks the page received during it. A driver that clicks,
+  times out waiting for the update and clicks again has made two clicks, and the report warns of
+  both. PR 90 dropped the failed wait's clicks; this package keeps them because the click happened.
+  The session-evidence test "counts the click of a wait that failed" pins it.
 - Clicks are seen by an init script that listens on `window` in the capture phase, in every frame,
   and reports `isTrusted` through a binding. Hits and clicks are both timed by Node's clock on
   arrival, so they compare.
@@ -106,19 +126,25 @@ overwritten.
 One zod schema, `ConsentAuditReportSchema` in `src/types.ts`, exported from the package entry
 (`src/lib.ts`) for the step that summarises reports. Every type is inferred from a schema there.
 
-| Field                      | What it holds                                                                 |
-| -------------------------- | ----------------------------------------------------------------------------- |
-| `version`                  | 1                                                                             |
-| `site`                     | `{ startUrl, origin }`                                                        |
-| `scenario`                 | The scenario's name                                                           |
-| `container`, `environment` | The primary container's public id and environment number                      |
-| `startedAt`, `finishedAt`  | ISO 8601 in local time with the offset, such as `-06:00`                      |
-| `consent`                  | `{ path, driver?, gpc }`; `driver` only on accept and decline                 |
-| `phases`                   | `[{ phase, until? }]`, `until` in epoch milliseconds, absent on end           |
-| `hits`                     | gtm-preview's hits, each with `phase`                                         |
-| `evidence`                 | `{ dir, files, omitted, cookies: { before-consent?, after-consent?, end? } }` |
-| `warnings`                 | Plain-language notes for the reader of the evidence                           |
-| `session`                  | gtm-preview's `SessionReport`, as `buildReport` made it                       |
+| Field                      | What it holds                                                                           |
+| -------------------------- | --------------------------------------------------------------------------------------- |
+| `version`                  | 1                                                                                       |
+| `site`                     | `{ startUrl, origin }`                                                                  |
+| `scenario`                 | The scenario's name                                                                     |
+| `container`, `environment` | The primary container's public id and environment number                                |
+| `startedAt`, `finishedAt`  | ISO 8601 in local time with the offset, such as `-06:00`                                |
+| `consent`                  | `{ path, driver?, gpc }`; `driver` only on accept and decline                           |
+| `phases`                   | `[{ phase, until? }]`, `until` in epoch milliseconds, absent on end                     |
+| `failed`                   | Only on a run that ended early: a hook name, `step`, `driver`, `container`, `run`       |
+| `hits`                     | gtm-preview's hits, each with `phase`; empty when there is no `session`                 |
+| `evidence`                 | `{ dir, manifest, files, omitted, cookies: { before-consent?, after-consent?, end? } }` |
+| `warnings`                 | Plain-language notes for the reader of the evidence                                     |
+| `session`                  | gtm-preview's `SessionReport`, as `buildReport` made it; absent when it rejected        |
+
+`evidence.dir` is the bundle directory relative to the directory the report is in, with forward
+slashes, so a report and its bundle can be moved together. #94 resolves it against the report's
+own directory. `evidence.manifest` is `manifest.json` itself, `{ path, bytes, sha256 }`, hashed
+after it was written, so the report pins the whole bundle.
 
 ## Secrets
 
@@ -127,7 +153,10 @@ One zod schema, `ConsentAuditReportSchema` in `src/types.ts`, exported from the 
 - No authorization code may reach the report, the evidence bundle, a log line or an error message.
   gtm-preview redacts only the primary container's code, so `runAudit` redacts the code of every
   container the scenario names from the report, from what it logs and from any error it throws
-  (`src/redact.ts`). Never record a HAR in this package; if one is ever needed, use
+  (`src/redact.ts`). Redaction replaces the code as a string, so `runAudit` refuses, before it
+  writes anything, a code shorter than 16 characters or with a character outside `[A-Za-z0-9_-]`.
+  Real codes are 22 such characters; a test that needs a fake code uses one of that shape.
+  Never record a HAR in this package; if one is ever needed, use
   `recordHar: { content: 'omit' }`, since the debug build holds the code.
 - For the container tests, read the code of GTM-WNX8FFXW environment 2 from the owner-only cache
   `~/.config/gtm-preview/environment-codes.json` into `GTM_AUTH_WNX8FFXW` for the test process only.
@@ -146,7 +175,8 @@ One zod schema, `ConsentAuditReportSchema` in `src/types.ts`, exported from the 
 
 CI has no Chromium, so every browser test skips there and must be run locally
 (`pnpm browsers` once). The fixture site is a copy of gtm-preview's pattern with this package's
-own pages: the Cookiebot-shaped banner (`cookiebot.html`, and `?update-on-load` for a page that
+own pages and a server that always takes a free port, whatever `PORT` the shell sets (only
+`pnpm fixture` names one): the Cookiebot-shaped banner (`cookiebot.html`, and `?update-on-load` for a page that
 pushes a consent update while loading) and the banner that slides in (`slow-banner.html`).
 
 ## Commands

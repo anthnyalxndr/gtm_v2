@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseScenario, resolveScenario, runnableFromEnv } from '@anthnyalxndr/gtm-preview/lib'
 import { chromium } from 'playwright'
@@ -70,10 +70,10 @@ describe.skipIf(!enabled)('consent paths on a Cookiebot banner (needs GTM_AUTH_W
     { kind: 'waitForEvent', event: 'cta_click' },
   ]
   const consentAt = (report: ConsentAuditReport, name: string) =>
-    report.session.events.find((e) => e.eventName === name)?.consent
+    report.session!.events.find((e) => e.eventName === name)?.consent
   /** What each page read from navigator.globalPrivacyControl in its first script. */
   const gpcSeenByPages = (report: ConsentAuditReport) =>
-    report.session.dataLayerPushes.flatMap((p) => {
+    report.session!.dataLayerPushes.flatMap((p) => {
       const v = p.value as Record<string, unknown>
       return v && typeof v === 'object' && 'global_privacy_control' in v
         ? [v.global_privacy_control]
@@ -82,8 +82,8 @@ describe.skipIf(!enabled)('consent paths on a Cookiebot banner (needs GTM_AUTH_W
 
   it('accepts before the steps run, so the first flow event sees consent granted', async () => {
     const report = await audit('accept', { steps: ctaSteps }, ACCEPT)
-    expect(report.session.errors).toEqual([])
-    expect(report.session.container.debugBuildLoaded).toBe(true)
+    expect(report.session!.errors).toEqual([])
+    expect(report.session!.container.debugBuildLoaded).toBe(true)
     expect(report.warnings).toEqual([])
     expect(report.consent).toEqual({ path: 'accept', driver: ACCEPT, gpc: false })
     expect(consentAt(report, 'gtm.js')).toMatchObject({
@@ -103,7 +103,7 @@ describe.skipIf(!enabled)('consent paths on a Cookiebot banner (needs GTM_AUTH_W
       { startUrl: site.baseUrl + '/cookiebot.html?update-on-load', steps: ctaSteps },
       ACCEPT,
     )
-    expect(report.session.errors).toEqual([])
+    expect(report.session!.errors).toEqual([])
     // Had the load-time update ended the wait, the click on #cta would beat Cookiebot's delayed
     // update and the flow event would still see consent denied.
     expect(consentAt(report, 'cta_click')).toMatchObject({
@@ -114,7 +114,7 @@ describe.skipIf(!enabled)('consent paths on a Cookiebot banner (needs GTM_AUTH_W
 
   it('declines before a separately recorded flow driver runs', async () => {
     const report = await audit('decline', { driver: './fixtures/drivers/cta.mjs' }, DECLINE)
-    expect(report.session.errors).toEqual([])
+    expect(report.session!.errors).toEqual([])
     expect(report.consent).toEqual({ path: 'decline', driver: DECLINE, gpc: false })
     expect(consentAt(report, 'cta_click')).toMatchObject({
       ad_storage: false,
@@ -131,7 +131,7 @@ describe.skipIf(!enabled)('consent paths on a Cookiebot banner (needs GTM_AUTH_W
         { kind: 'waitForEvent', event: 'page2_ready' },
       ],
     })
-    expect(report.session.errors).toEqual([])
+    expect(report.session!.errors).toEqual([])
     expect(site.requests.slice(before).filter((r) => r.headers['sec-gpc'] !== '1')).toEqual([])
     expect(gpcSeenByPages(report)).toEqual([true, true])
     expect(consentAt(report, 'cta_click')).toMatchObject({ ad_storage: false })
@@ -152,9 +152,9 @@ describe.skipIf(!enabled)('consent paths on a Cookiebot banner (needs GTM_AUTH_W
       { steps: ctaSteps },
       join(here, 'fixtures/drivers/throws.mjs'),
     )
-    expect(report.session.failedHook).toBe('afterLoad')
-    expect(report.session.errors[0]).toMatch(/throws\.mjs: boom from the driver/)
-    expect(report.session.events.some((e) => e.eventName === 'cta_click')).toBe(false)
+    expect(report.session!.failedHook).toBe('afterLoad')
+    expect(report.session!.errors[0]).toMatch(/throws\.mjs: boom from the driver/)
+    expect(report.session!.events.some((e) => e.eventName === 'cta_click')).toBe(false)
   }, 60_000)
 })
 
@@ -207,7 +207,7 @@ describe.skipIf(!enabled)('a run with an evidence directory (needs GTM_AUTH_WNX8
       },
       join(here, 'fixtures/drivers/hit-then-accept.mjs'),
     )
-    expect(report.session.errors).toEqual([])
+    expect(report.session!.errors).toEqual([])
     expect(report.warnings).toEqual([])
     const manifest = await readManifest()
     expect(kinds(manifest.files)).toEqual([
@@ -226,7 +226,12 @@ describe.skipIf(!enabled)('a run with an evidence directory (needs GTM_AUTH_WNX8
     )
 
     expect(ConsentAuditReportSchema.parse(report)).toEqual(report)
-    expect(report.evidence).toMatchObject({ dir, files: manifest.files, omitted: [] })
+    expect(report.evidence).toMatchObject({
+      dir: basename(dir),
+      manifest: { path: 'manifest.json' },
+      files: manifest.files,
+      omitted: [],
+    })
     const phases = ['before-consent', 'after-consent', 'end'] as const
     for (const phase of phases) {
       const file = manifest.files.find((f) => f.path.endsWith(`-${phase}.cookies.json`))!
@@ -243,7 +248,7 @@ describe.skipIf(!enabled)('a run with an evidence directory (needs GTM_AUTH_WNX8
     'captures no after-consent phase under path %s',
     async (path) => {
       const report = await audit(path, {})
-      expect(report.session.errors).toEqual([])
+      expect(report.session!.errors).toEqual([])
       expect(kinds((await readManifest()).files)).toEqual([
         'before-consent.cookies.json',
         'before-consent.png',
@@ -256,10 +261,11 @@ describe.skipIf(!enabled)('a run with an evidence directory (needs GTM_AUTH_WNX8
     60_000,
   )
 
-  it('leaves a manifest for what it captured when the flow driver fails', async () => {
-    await expect(audit('none', { driver: './fixtures/drivers/throws.mjs' })).rejects.toThrow(
-      /throws\.mjs: boom from the driver/,
-    )
+  it('reports what it captured when the flow driver fails', async () => {
+    const report = await audit('none', { driver: './fixtures/drivers/throws.mjs' })
+    expect(report.failed).toBe('driver')
+    expect(report).not.toHaveProperty('session')
+    expect(report.warnings[0]).toMatch(/^The run ended early: .*throws\.mjs: boom from the driver/)
     expect(kinds((await readManifest()).files)).toEqual([
       'before-consent.cookies.json',
       'before-consent.png',
@@ -272,7 +278,8 @@ describe.skipIf(!enabled)('a run with an evidence directory (needs GTM_AUTH_WNX8
       'none',
       { container: { id: CONTAINER, environment: 2, authCodeEnv: 'GTM_AUTH_BAD' } },
       undefined,
-      { GTM_AUTH_BAD: 'not-a-real-code' },
+      // The shape of a real code, so redaction accepts it and GTM is the one to refuse it.
+      { GTM_AUTH_BAD: 'not-a-real-code-000000' },
     )
     await expect(run).rejects.toThrow(/HTTP 403/)
     expect(await readdir(dir)).toEqual([])
@@ -318,7 +325,7 @@ describe.skipIf(!enabled)(
       const report = ConsentAuditReportSchema.parse(
         JSON.parse(await readFile(join(work, 'ev.report.json'), 'utf8')),
       )
-      expect(report.session.container.debugBuildLoaded).toBe(true)
+      expect(report.session!.container.debugBuildLoaded).toBe(true)
       expect(report.hits.length).toBeGreaterThan(0)
       const needle = Buffer.from(code)
       const encoded = Buffer.from(encodeURIComponent(code))

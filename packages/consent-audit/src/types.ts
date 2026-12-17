@@ -2,7 +2,7 @@
  * Every shape consent-audit writes, as zod schemas, so a later step (the summary) can read a
  * report back and check it. TypeScript types are inferred from the schemas, never written twice.
  */
-import { HitSchema, SessionReportSchema } from '@anthnyalxndr/gtm-preview/lib'
+import { HitSchema, HookNameSchema, SessionReportSchema } from '@anthnyalxndr/gtm-preview/lib'
 import { z } from 'zod'
 
 /**
@@ -102,8 +102,13 @@ export type EvidenceManifest = z.infer<typeof EvidenceManifestSchema>
 
 /** The evidence bundle a run wrote, as its manifest describes it. */
 export const EvidenceSchema = z.object({
-  /** The directory the bundle was written to. The command gives it as an absolute path. */
+  /**
+   * The bundle directory relative to the report's own directory, with forward slashes. Resolve it
+   * against the directory the report is in, so a report and bundle copied together still match.
+   */
   dir: z.string(),
+  /** `manifest.json` itself, hashed after it was written, so the report pins the bundle. */
+  manifest: EvidenceFileSchema,
   files: z.array(EvidenceFileSchema),
   /** Recordings that should be in the bundle and are not. */
   omitted: z.array(OmittedVideoSchema),
@@ -126,6 +131,17 @@ export type AuditHit = z.infer<typeof AuditHitSchema>
 /** ISO 8601 with an explicit offset, such as `2026-12-17T15:54:00.000-06:00`. */
 const Timestamp = z.string().datetime({ offset: true })
 
+/**
+ * Where a run that ended early stopped: the gtm-preview hook that failed (`afterLoad` is a
+ * failed consent driver), a scenario `step`, the flow `driver`, a rejected `container`, or
+ * anything else in the `run`.
+ */
+export const FailedStageSchema = z.union([
+  HookNameSchema,
+  z.enum(['step', 'driver', 'container', 'run']),
+])
+export type FailedStage = z.infer<typeof FailedStageSchema>
+
 /** What `consent-audit run` writes. */
 export const ConsentAuditReportSchema = z.object({
   version: z.literal(1),
@@ -142,12 +158,21 @@ export const ConsentAuditReportSchema = z.object({
   consent: ConsentSchema,
   /** The phases the run captured, in order. */
   phases: z.array(PhaseWindowSchema),
-  /** Every vendor hit the session saw, in order, each with its phase. */
+  /**
+   * Present when the run ended early, naming where. The first warning then says why. A report is
+   * written for every run that captured anything, so a bundle can always be explained.
+   */
+  failed: FailedStageSchema.optional(),
+  /** Every vendor hit the session saw, in order, each with its phase. Empty without `session`. */
   hits: z.array(AuditHitSchema),
   evidence: EvidenceSchema,
   /** Plain-language notes a reader of the evidence needs, such as an unclear consent click. */
   warnings: z.array(z.string()),
-  /** gtm-preview's own report of the session, as it built it, with every code redacted. */
-  session: SessionReportSchema,
+  /**
+   * gtm-preview's own report of the session, as it built it, with every code redacted. Absent
+   * when the session failed in a way that returned nothing: a step, the flow driver, a rejected
+   * container, or the run itself (`failed` says which).
+   */
+  session: SessionReportSchema.optional(),
 })
 export type ConsentAuditReport = z.infer<typeof ConsentAuditReportSchema>

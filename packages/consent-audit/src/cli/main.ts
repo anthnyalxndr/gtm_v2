@@ -20,8 +20,11 @@ const defaultIo: Io = {
 }
 
 /**
- * The command line. Exit codes: 0 for a finished run, 1 for a run that failed or ended early,
- * 2 for a command it could not start (bad arguments, an unreadable scenario, a missing code).
+ * The command line. Exit codes:
+ * - 0: the run finished and its report is written.
+ * - 1: the run ended early and its report is written; `failed` in it says where.
+ * - 2: no report was written. The command could not start (bad arguments, an unreadable scenario,
+ *   a missing code, a directory that is not empty), or the run failed before capturing anything.
  */
 export async function main(argv: readonly string[], io: Io = defaultIo): Promise<number> {
   let command
@@ -41,16 +44,14 @@ export async function main(argv: readonly string[], io: Io = defaultIo): Promise
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     io.err(`consent-audit: ${message}`)
-    return err instanceof ScenarioError || err instanceof AuditUsageError ? 2 : 1
+    return 2
   }
 }
 
 async function run(command: RunCommand, io: Io): Promise<number> {
   const at = (path: string) => resolve(io.cwd, path)
   const evidenceDir = at(command.evidence)
-  const out = at(
-    command.out ?? join(dirname(command.evidence), `${basename(command.evidence)}.report.json`),
-  )
+  const out = reportPathFor(evidenceDir, command.out && at(command.out))
   const inside = relative(evidenceDir, out)
   if (!inside.startsWith('..') && !isAbsolute(inside)) {
     throw new AuditUsageError(
@@ -72,6 +73,7 @@ async function run(command: RunCommand, io: Io): Promise<number> {
     path: command.path,
     ...(command.driver ? { driver: command.driver, driverPath: at(command.driver) } : {}),
     evidenceDir,
+    reportDir: dirname(out),
     headless: !command.headed,
     log: io.err,
   })
@@ -80,9 +82,19 @@ async function run(command: RunCommand, io: Io): Promise<number> {
   for (const line of summarise(report)) io.out(line)
   io.out(`report written to ${out}`)
   io.out(
-    `evidence bundle written to ${report.evidence.dir} (${report.evidence.files.length} files and manifest.json)`,
+    `evidence bundle written to ${evidenceDir} (${report.evidence.files.length} files and manifest.json)`,
   )
-  return report.session.failedHook ? 1 : 0
+  return report.failed ? 1 : 0
+}
+
+/**
+ * Where the report goes: `out` when given, otherwise `<name>.report.json` beside the evidence
+ * directory. The directory is resolved first, so `--evidence .` names the folder, not `.`.
+ */
+export function reportPathFor(evidenceDir: string, out?: string): string {
+  if (out) return out
+  const dir = resolve(evidenceDir)
+  return join(dirname(dir), `${basename(dir)}.report.json`)
 }
 
 export function summarise(report: ConsentAuditReport): string[] {

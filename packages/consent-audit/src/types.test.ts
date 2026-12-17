@@ -52,7 +52,8 @@ const report = (): ConsentAuditReport => ({
   ],
   hits: [{ ...hit, phase: 'before-consent' }],
   evidence: {
-    dir: '/tmp/ev',
+    dir: 'ev',
+    manifest: { path: 'manifest.json', bytes: 2, sha256: 'cd' },
     files: [{ path: 'a.png', bytes: 1, sha256: 'ab' }],
     omitted: [],
     cookies: {
@@ -104,6 +105,25 @@ describe('ConsentAuditReportSchema', () => {
 
   it('carries the session report unchanged, failedHook included', () => {
     const ended = { ...report(), session: { ...session, failedHook: 'afterLoad' as const } }
-    expect(ConsentAuditReportSchema.parse(ended).session.failedHook).toBe('afterLoad')
+    expect(ConsentAuditReportSchema.parse(ended).session!.failedHook).toBe('afterLoad')
+  })
+
+  it('takes a run that ended with no session, naming where it stopped', () => {
+    const rest: Partial<ConsentAuditReport> = report()
+    delete rest.session
+    const ended = { ...rest, hits: [], failed: 'driver' as const }
+    expect(ConsentAuditReportSchema.parse(ended)).toEqual(ended)
+    expect(ConsentAuditReportSchema.safeParse({ ...ended, failed: 'elsewhere' }).success).toBe(
+      false,
+    )
+    for (const failed of ['afterLoad', 'beforeClose', 'step', 'container', 'run']) {
+      expect(ConsentAuditReportSchema.safeParse({ ...ended, failed }).success).toBe(true)
+    }
+  })
+
+  it('needs the manifest hash in the evidence', () => {
+    const evidence: Partial<ConsentAuditReport['evidence']> = report().evidence
+    delete evidence.manifest
+    expect(ConsentAuditReportSchema.safeParse({ ...report(), evidence }).success).toBe(false)
   })
 })

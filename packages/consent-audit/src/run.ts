@@ -1,5 +1,7 @@
+import { dirname, relative, resolve, sep } from 'node:path'
 import {
   buildReport,
+  ContainerLoadError,
   runSession,
   type RawSession,
   type RunnableScenario,
@@ -8,10 +10,15 @@ import type { Page } from 'playwright'
 import { consentOf, contextOptionsFor, initScriptsFor } from './consent'
 import { consentDriverContext, loadConsentDriver, runConsentDriver } from './driver'
 import { labelHits } from './phases'
-import { redactCodes, redactValue } from './redact'
-import { startSessionEvidence } from './session-evidence'
+import { redactCodes, redactValue, unsafeCodeReason } from './redact'
+import { startSessionEvidence, type CapturedEvidence } from './session-evidence'
 import { isoWithOffset } from './time'
-import { ConsentAuditReportSchema, type ConsentAuditReport, type ConsentPath } from './types'
+import {
+  ConsentAuditReportSchema,
+  type ConsentAuditReport,
+  type ConsentPath,
+  type FailedStage,
+} from './types'
 
 export interface AuditOptions {
   /** A scenario whose codes came from environment variables (`runnableFromEnv`). */
@@ -23,6 +30,11 @@ export interface AuditOptions {
   driverPath?: string
   /** Where the evidence bundle goes. Created if missing, and must be empty. */
   evidenceDir: string
+  /**
+   * The directory the report will be written to. `evidence.dir` is recorded relative to it.
+   * Defaults to the evidence directory's parent, where the command writes the report.
+   */
+  reportDir?: string
   headless?: boolean
   log?: (line: string) => void
 }
@@ -31,13 +43,23 @@ export interface AuditOptions {
 export class AuditUsageError extends Error {}
 
 /**
- * Drive one gtm-preview session down a consent path and return the report. The evidence bundle
- * is written to `evidenceDir` by the time this resolves. A run that a hook ended early still
- * resolves: its report has `session.failedHook` set and a warning saying so. A rejected container,
- * a failed step or a failed flow driver rejects, after writing the manifest for what was captured.
+ * Drive one gtm-preview session down a consent path and return the report, once the evidence
+ * bundle is written. Every run that captured anything resolves with a report. One that ended
+ * early has `failed` set to where it stopped and the reason as its first warning, and has no
+ * `session` when gtm-preview returned none. It rejects only when nothing was written: a bad
+ * argument or driver module, a code it cannot redact, a directory that is not empty, or a
+ * failure before the first capture, which leaves the directory empty.
  */
 export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> {
   const { scenario, path, driver, driverPath, evidenceDir } = opts
+  for (const container of scenario.containers) {
+    const reason = unsafeCodeReason(container.authCode)
+    if (reason) {
+      throw new AuditUsageError(
+        `the authorization code for ${container.id}${container.authCodeEnv ? ` in ${container.authCodeEnv}` : ''} cannot be redacted safely: ${reason}. Real codes are 22 letters, digits, "-" and "_"`,
+      )
+    }
+  }
   const codes = scenario.containers.map((c) => c.authCode)
   const log = (line: string) => opts.log?.(redactCodes(line, codes))
   const clicksBanner = path === 'accept' || path === 'decline'
@@ -59,7 +81,13 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
   }
 
   const startedAt = new Date()
-  let raw: RawSession
+  // How far the run got, to name the stage a rejected session stopped in.
+  let afterLoadDone = false
+  let beforeCloseStarted = false
+  let raw: RawSession | undefined
+  let captured: CapturedEvidence
+  let failed: FailedStage | undefined
+  let failure: string | undefined
   try {
     raw = await runSession(scenario, {
       headless: opts.headless ?? true,
@@ -70,33 +98,50 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
       afterLoad: async (page, ctx) => {
         await settle(page)
         await evidence.capture('before-consent', page)
-        if (!consentDriver || !driverPath) return
-        log(`consent ${path}: ${driver}`)
-        const consentCtx = consentDriverContext(ctx, evidence.watchChoice)
-        await runConsentDriver(consentDriver, driverPath, page, consentCtx)
-        evidence.consentDriverDone()
-        await settle(page)
-        await evidence.capture('after-consent', page)
+        if (consentDriver && driverPath) {
+          log(`consent ${path}: ${driver}`)
+          const consentCtx = consentDriverContext(ctx, evidence.watchChoice)
+          await runConsentDriver(consentDriver, driverPath, page, consentCtx)
+          evidence.consentDriverDone()
+          await settle(page)
+          await evidence.capture('after-consent', page)
+        }
+        afterLoadDone = true
       },
-      beforeClose: (page) => evidence.capture('end', page),
+      beforeClose: (page) => {
+        beforeCloseStarted = true
+        return evidence.capture('end', page)
+      },
     })
+    captured = await evidence.finish()
+    if (raw.failedHook) {
+      failed = raw.failedHook
+      failure = raw.errors[0]
+    }
   } catch (err) {
-    await evidence.abandon(log)
-    throw redactError(err, codes)
+    const message = redactCodes(err instanceof Error ? err.message : String(err), codes)
+    const kept = await evidence.abandon(log)
+    // Nothing was captured, so there is nothing for a report to explain.
+    if (!kept) throw redactError(err, codes)
+    captured = kept
+    failed = stageOf(err, { afterLoadDone, beforeCloseStarted, hasDriver: !!scenario.driver })
+    failure = message
   }
 
-  const captured = await evidence.finish()
-  const session = buildReport(raw, {
-    scenario: { name: scenario.name, startUrl: scenario.startUrl },
-    container: { id: scenario.container.id, environment: scenario.container.environment },
-    hitPolicy: scenario.hits,
-  })
+  const session = raw
+    ? buildReport(raw, {
+        scenario: { name: scenario.name, startUrl: scenario.startUrl },
+        container: { id: scenario.container.id, environment: scenario.container.environment },
+        hitPolicy: scenario.hits,
+      })
+    : undefined
   const warnings = [...captured.warnings]
-  if (session.failedHook) {
+  if (failed) {
     warnings.unshift(
-      `The run ended early: ${session.errors[0]}. The evidence covers only the phases captured before that.`,
+      `The run ended early: ${failure}. The evidence covers only the phases captured before that.`,
     )
   }
+  const reportDir = resolve(opts.reportDir ?? dirname(resolve(evidenceDir)))
   const report: ConsentAuditReport = redactValue(
     {
       version: 1,
@@ -108,16 +153,36 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
       finishedAt: isoWithOffset(new Date()),
       consent,
       phases: captured.phases,
-      hits: labelHits(session.hits, captured.phases),
-      evidence: captured.evidence,
+      ...(failed ? { failed } : {}),
+      hits: session ? labelHits(session.hits, captured.phases) : [],
+      evidence: {
+        dir: relative(reportDir, resolve(evidenceDir)).split(sep).join('/') || '.',
+        manifest: captured.manifest,
+        files: captured.files,
+        omitted: captured.omitted,
+        cookies: captured.cookies,
+      },
       warnings,
-      session,
+      ...(session ? { session } : {}),
     },
     codes,
   )
   // Checked, not parsed: parsing would drop any field gtm-preview adds that its schema lacks.
   ConsentAuditReportSchema.parse(report)
   return report
+}
+
+/**
+ * The stage a rejected session stopped in. gtm-preview rejects for a refused container, a failed
+ * step or a failed flow driver; a scenario has steps or a driver, never both.
+ */
+function stageOf(
+  err: unknown,
+  at: { afterLoadDone: boolean; beforeCloseStarted: boolean; hasDriver: boolean },
+): FailedStage {
+  if (err instanceof ContainerLoadError) return 'container'
+  if (at.afterLoadDone && !at.beforeCloseStarted) return at.hasDriver ? 'driver' : 'step'
+  return 'run'
 }
 
 /** The same error with every code taken out of its message and stack. */

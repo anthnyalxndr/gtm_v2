@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseScenario, resolveScenario, runnableFromEnv } from '@anthnyalxndr/gtm-preview/lib'
 import { chromium } from 'playwright'
@@ -38,7 +39,7 @@ describe.skipIf(!enabled)('runAudit with no container (needs Chromium)', () => {
   })
   afterEach(() => rm(dir, { recursive: true, force: true }))
 
-  const scenario = (fields: Record<string, unknown> = {}) =>
+  const scenario = (fields: Record<string, unknown> = {}, code = 'not-a-real-code-0000') =>
     runnableFromEnv(
       resolveScenario(
         parseScenario({
@@ -48,7 +49,7 @@ describe.skipIf(!enabled)('runAudit with no container (needs Chromium)', () => {
           settleMs: 300,
           ...fields,
         }),
-        { NOT_A_CODE: 'not-a-real-code' },
+        { NOT_A_CODE: code },
         here,
       ),
     )
@@ -101,15 +102,24 @@ describe.skipIf(!enabled)('runAudit with no container (needs Chromium)', () => {
     expect(Object.keys(report.evidence.cookies)).toEqual(['before-consent', 'after-consent', 'end'])
     expect(report.consent).toEqual({ path: 'accept', driver: SLOW_BANNER_ACCEPT, gpc: false })
     const written = await manifest()
-    expect(report.evidence).toMatchObject({ dir, files: written.files, omitted: [] })
+    // The directory is relative to where the report goes, by default the directory's parent.
+    expect(report.evidence).toMatchObject({ dir: basename(dir), files: written.files, omitted: [] })
+    const body = await readFile(join(dir, 'manifest.json'))
+    expect(report.evidence.manifest).toEqual({
+      path: 'manifest.json',
+      bytes: body.length,
+      sha256: createHash('sha256').update(body).digest('hex'),
+    })
     expect(written.label).toBe('fixture, consent path accept')
     expect(written.chromiumVersion).toMatch(/^\d+\./)
     expect((await readdir(dir)).sort()).toEqual(
       [...written.files.map((f) => f.path), 'manifest.json'].sort(),
     )
     // The session is gtm-preview's own report; its hits are the same, without phases.
-    expect(report.session.hits.map((h) => h.eventName)).toEqual(report.hits.map((h) => h.eventName))
-    expect(report.session.hits[0]).not.toHaveProperty('phase')
+    expect(report.session!.hits.map((h) => h.eventName)).toEqual(
+      report.hits.map((h) => h.eventName),
+    )
+    expect(report.session!.hits[0]).not.toHaveProperty('phase')
   }, 60_000)
 
   it('writes no after-consent phase when no consent driver runs', async () => {
@@ -134,10 +144,32 @@ describe.skipIf(!enabled)('runAudit with no container (needs Chromium)', () => {
     expect(report.phases.map((w) => w.phase)).toEqual(['before-consent', 'after-consent', 'end'])
   }, 60_000)
 
-  it('leaves a manifest for what it captured when the flow driver fails', async () => {
-    await expect(audit('none', { driver: './fixtures/drivers/throws.mjs' })).rejects.toThrow(
-      /throws\.mjs: boom from the driver/,
+  it('reports a flow driver that fails, with what it captured and no session', async () => {
+    const report = await audit('none', { driver: './fixtures/drivers/throws.mjs' })
+    expect(report.failed).toBe('driver')
+    expect(report).not.toHaveProperty('session')
+    expect(report.hits).toEqual([])
+    expect(report.warnings[0]).toMatch(
+      /^The run ended early: .*throws\.mjs: boom from the driver\. The evidence covers only/,
     )
+    expect(report.phases.map((w) => w.phase)).toEqual(['before-consent'])
+    expect(Object.keys(report.evidence.cookies)).toEqual(['before-consent'])
+    expect(await manifestKinds()).toEqual([
+      'before-consent.cookies.json',
+      'before-consent.png',
+      'video',
+    ])
+    expect(report.evidence.files).toEqual((await manifest()).files)
+    expect(ConsentAuditReportSchema.parse(report)).toEqual(report)
+  }, 60_000)
+
+  it('reports a step that fails, naming the step stage', async () => {
+    const report = await audit('none', {
+      steps: [{ kind: 'waitForEvent', event: 'never_sent', timeoutMs: 300 }],
+    })
+    expect(report.failed).toBe('step')
+    expect(report).not.toHaveProperty('session')
+    expect(report.warnings[0]).toMatch(/^The run ended early: .*never_sent/)
     expect(await manifestKinds()).toEqual([
       'before-consent.cookies.json',
       'before-consent.png',
@@ -145,9 +177,23 @@ describe.skipIf(!enabled)('runAudit with no container (needs Chromium)', () => {
     ])
   }, 60_000)
 
+  it('refuses a code it could not redact safely, before writing anything', async () => {
+    const run = (code: string) =>
+      runAudit({ scenario: scenario({}, code), path: 'none', evidenceDir: dir })
+    await expect(run('not-a-real-code')).rejects.toThrow(AuditUsageError)
+    await expect(run('not-a-real-code')).rejects.toThrow(
+      /code for GTM-ABSENT1 in NOT_A_CODE cannot be redacted safely: it is 15 characters/,
+    )
+    await expect(run('not a real code, spaced')).rejects.toThrow(/cannot be redacted safely/)
+    const error = await run('short').catch((err: Error) => err)
+    expect(String(error)).not.toContain('short')
+    expect(await readdir(dir)).toEqual([])
+  })
+
   it('reports a consent driver that fails as a run that ended early, with what it captured', async () => {
     const report = await audit('accept', {}, THROWS)
-    expect(report.session.failedHook).toBe('afterLoad')
+    expect(report.failed).toBe('afterLoad')
+    expect(report.session!.failedHook).toBe('afterLoad')
     expect(report.warnings[0]).toMatch(
       /^The run ended early: .*consent driver .*throws\.mjs: boom from the driver\. The evidence covers only/,
     )
@@ -229,7 +275,7 @@ describe.skipIf(!enabled)('runAudit with no container (needs Chromium)', () => {
     const text = JSON.stringify(report) + lines.join('\n')
     expect(text).not.toContain(codes.PRIMARY_CODE)
     expect(text).not.toContain(codes.SECOND_CODE)
-    const leak = report.session.dataLayerPushes.find(
+    const leak = report.session!.dataLayerPushes.find(
       (p) => (p.value as { event?: string }).event === 'leak',
     )
     expect(leak?.value).toEqual({ event: 'leak', a: '<redacted>', b: '<redacted>' })
@@ -250,7 +296,7 @@ describe.skipIf(!enabled)('runAudit with no container (needs Chromium)', () => {
 
 /** What each page read from navigator.globalPrivacyControl in its first script. */
 function gpcSeenByPages(report: ConsentAuditReport): unknown[] {
-  return report.session.dataLayerPushes.flatMap((p) => {
+  return report.session!.dataLayerPushes.flatMap((p) => {
     const v = p.value as Record<string, unknown>
     return v && typeof v === 'object' && 'global_privacy_control' in v
       ? [v.global_privacy_control]
@@ -310,7 +356,7 @@ describe.skipIf(!enabled)('consent-audit run (needs Chromium)', () => {
     const report = ConsentAuditReportSchema.parse(
       JSON.parse(await readFile(join(work, 'ev.report.json'), 'utf8')),
     )
-    expect(report.evidence.dir).toBe(join(work, 'ev'))
+    expect(report.evidence.dir).toBe('ev')
     expect(report.consent.path).toBe('accept')
     expect(report.startedAt).toMatch(/[+-]\d{2}:\d{2}$/)
     expect(out).toMatch(
@@ -318,6 +364,61 @@ describe.skipIf(!enabled)('consent-audit run (needs Chromium)', () => {
     )
     expect(out).toMatch(/hits: 2 before-consent, 1 after-consent, 0 end/)
     expect(out).toContain(`report written to ${join(work, 'ev.report.json')}`)
+  }, 60_000)
+
+  it('names the report after the evidence folder when given --evidence .', async () => {
+    const ev = join(work, 'ev')
+    await mkdir(ev)
+    const out: string[] = []
+    const code = await main(['run', '../scenario.json', '--path', 'none', '--evidence', '.'], {
+      env: { FIXTURE_CODE: 'fixture-code-not-a-real-one' },
+      cwd: ev,
+      out: (l) => out.push(l),
+      err: () => {},
+    })
+    expect(code).toBe(0)
+    const report = ConsentAuditReportSchema.parse(
+      JSON.parse(await readFile(join(work, 'ev.report.json'), 'utf8')),
+    )
+    expect(report.evidence.dir).toBe('ev')
+    expect(await readdir(ev)).toContain('manifest.json')
+  }, 60_000)
+
+  it('exits 1 with a report when the run ends early', async () => {
+    await writeFile(
+      join(work, 'throws.json'),
+      JSON.stringify({
+        name: 'cli',
+        startUrl: site.baseUrl + '/',
+        container: { id: 'GTM-ABSENT1', environment: 2, authCodeEnv: 'FIXTURE_CODE' },
+        settleMs: 300,
+        driver: THROWS,
+      }),
+    )
+    const { code, err } = await cli(['run', 'throws.json', '--path', 'none', '--evidence', 'ev'])
+    expect(code).toBe(1)
+    expect(err).not.toMatch(/^consent-audit:/m)
+    const report = ConsentAuditReportSchema.parse(
+      JSON.parse(await readFile(join(work, 'ev.report.json'), 'utf8')),
+    )
+    expect(report.failed).toBe('driver')
+    expect(report.warnings[0]).toMatch(/^The run ended early/)
+  }, 60_000)
+
+  it('exits 2 and writes no report when the run fails before capturing anything', async () => {
+    await writeFile(
+      join(work, 'rejected.json'),
+      JSON.stringify({
+        name: 'cli',
+        startUrl: site.baseUrl + '/',
+        container: { id: 'GTM-FIXTURE', environment: 2, authCodeEnv: 'FIXTURE_CODE' },
+      }),
+    )
+    const { code, err } = await cli(['run', 'rejected.json', '--path', 'none', '--evidence', 'ev'])
+    expect(code).toBe(2)
+    expect(err).toMatch(/GTM-FIXTURE env-2 returned HTTP 4\d\d/)
+    expect((await readdir(work)).sort()).toEqual(['ev', 'rejected.json', 'scenario.json'])
+    expect(await readdir(join(work, 'ev'))).toEqual([])
   }, 60_000)
 
   it('exits 2 without the code the scenario names, and writes nothing', async () => {

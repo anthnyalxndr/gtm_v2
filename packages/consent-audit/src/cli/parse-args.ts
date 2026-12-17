@@ -22,10 +22,13 @@ Drives one gtm-preview session down a consent path and writes a report and an ev
                       gpc: send Global Privacy Control and click nothing.
   --driver <path>     Module whose default export clicks the banner (accept and decline only)
   --evidence <dir>    New or empty directory for screenshots, cookie jars, video and manifest
-  --out <path>        Report path (default: <evidence dir>.report.json beside the directory)
+  --out <path>        Report path (default: <folder>.report.json beside the evidence folder)
   --headed            Show the browser
 
-Authorization codes come only from the environment variables the scenario names in authCodeEnv.`
+Authorization codes come only from the environment variables the scenario names in authCodeEnv.
+
+Exit codes: 0 the run finished and the report is written; 1 the run ended early and the report,
+written anyway, says where in "failed"; 2 no report was written.`
 
 const VALUE_FLAGS = new Set(['--path', '--driver', '--evidence', '--out'])
 

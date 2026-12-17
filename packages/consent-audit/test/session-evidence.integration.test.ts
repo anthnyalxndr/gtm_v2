@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -63,10 +64,16 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     await evidence.capture('after-consent', page)
     await setCookie('third')
     await evidence.capture('end', page)
-    const { evidence: result, warnings } = await evidence.finish()
+    const result = await evidence.finish()
+    const { warnings } = result
 
     const manifest = await readManifest()
-    expect(result.dir).toBe(dir)
+    const body = await readFile(join(dir, 'manifest.json'))
+    expect(result.manifest).toEqual({
+      path: 'manifest.json',
+      bytes: body.length,
+      sha256: createHash('sha256').update(body).digest('hex'),
+    })
     expect(result.files).toEqual(manifest.files)
     expect(result.omitted).toEqual([])
     expect(warnings).toEqual([])
@@ -120,6 +127,38 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect(phases[1]!.until).toBeGreaterThan(landed)
     expect(phases[1]!.until).toBeLessThanOrEqual(captured)
     expect(phases[2]).toEqual({ phase: 'end' })
+  })
+
+  it('counts the click of a wait that failed, since the page received it', async () => {
+    // A driver that clicks, sees no consent update in time, and tries again. The first click
+    // happened, so it is one of the candidates. PR 90 dropped it; this package keeps it.
+    await evidence.capture('before-consent', page)
+    let between = 0
+    let landed = 0
+    const failed = evidence.watchChoice(async () => {
+      await page.click('#cta')
+      await tick()
+      throw new Error('GTM recorded no consent update within 1ms of the click')
+    })
+    await expect(failed).rejects.toThrow(/no consent update/)
+    await tick()
+    between = Date.now()
+    await tick()
+    await evidence.watchChoice(async () => {
+      await page.click('#cta')
+      await tick()
+      landed = Date.now()
+    })
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+
+    const { phases, warnings } = await evidence.finish()
+    expect(warnings).toEqual([
+      expect.stringMatching(/2 clicks.*\(2 ordinary, 0 made by a script\)/),
+    ])
+    // The boundary is still the last click, the one of the wait that succeeded.
+    expect(phases[0]!.until).toBeGreaterThan(between)
+    expect(phases[0]!.until).toBeLessThanOrEqual(landed)
   })
 
   it('does not take a click the page makes itself after the choice for the choice', async () => {
