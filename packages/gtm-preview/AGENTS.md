@@ -106,8 +106,10 @@ call it yet (issue 86). Call order matters:
 2. `browser.newContext(contextOptionsFor(dir))` records a `.webm` per page into it.
 3. `snapshot(page, label)` writes a full-page PNG. `cookies(context, pageUrl, label)` writes
    `<timestamp>-<label>.cookies.json`. Both return the file name.
-4. Close the context, then call `finish()`. Playwright completes the video only on close, so
-   `finish()` throws while a context it captured from is open.
+4. Close the context, then call `finish()`. It throws while a context it captured from is open.
+   After `browser.close()` or a crash Playwright reports everything closed while ffmpeg is still
+   writing the video, so `finish()` waits up to 30 seconds until each `.webm` is exactly as long
+   as its own header declares (`video.ts`).
 
 - **File names** start with the UTC time in ISO 8601 basic format (`20261216T194800.000Z`),
   because Windows does not allow the colons of the extended format.

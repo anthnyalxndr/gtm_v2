@@ -141,6 +141,44 @@ describe.skipIf(!enabled)('evidence bundle (needs Chromium from `pnpm browsers`)
     await expect(evidence.finish()).resolves.toBeDefined()
   })
 
+  it('waits for the video when only the browser is closed', async () => {
+    const own = await chromium.launch()
+    const ownDir = await mkdtemp(join(tmpdir(), 'gtm-preview-evidence-'))
+    try {
+      const recorder = await startEvidence({ dir: ownDir, label: 'browser-only', browser: own })
+      const ownContext = await own.newContext(contextOptionsFor(ownDir))
+      const ownPage = await ownContext.newPage()
+      await ownPage.setContent('<h1>recorded</h1>')
+      await recorder.snapshot(ownPage, 'home')
+      await own.close()
+
+      const manifest = await recorder.finish()
+      // Long enough for any late write by the encoder to show up as a changed file.
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+      const video = manifest.files.find((f) => f.path.endsWith('.webm'))
+      const body = await readFile(join(ownDir, video!.path))
+      expect(body.length).toBeGreaterThan(0)
+      expect(video).toEqual({
+        path: video!.path,
+        bytes: body.length,
+        sha256: createHash('sha256').update(body).digest('hex'),
+      })
+    } finally {
+      await own.close()
+      await rm(ownDir, { recursive: true, force: true })
+    }
+  })
+
+  it('still finishes after a capture was attempted on a closed context', async () => {
+    const png = await evidence.snapshot(page, 'home')
+    await context.close()
+    await expect(evidence.snapshot(page, 'late')).rejects.toThrow()
+    await expect(evidence.cookies(context, site.baseUrl, 'late')).rejects.toThrow()
+
+    const manifest = await evidence.finish()
+    expect(manifest.files.map((f) => f.path)).toContain(png)
+  })
+
   it('records a video that the manifest hashes with everything else', async () => {
     const png = await evidence.snapshot(page, 'home')
     const jar = await evidence.cookies(context, page.url(), 'home')

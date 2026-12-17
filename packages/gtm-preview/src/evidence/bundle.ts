@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join, relative, sep } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import type { Browser, BrowserContext, BrowserContextOptions, Cookie, Page } from 'playwright'
 import { registrableDomain } from './registrable-domain'
+import { waitForVideo } from './video'
 
 const MANIFEST = 'manifest.json'
 
@@ -58,7 +59,10 @@ export interface EvidenceRecorder {
   snapshot(page: Page, label: string): Promise<string>
   /** Write the context's cookie jar, without values, and return its file name. */
   cookies(context: BrowserContext, pageUrl: string, label: string): Promise<string>
-  /** Hash every file and write the manifest. Close the context first, or its video is cut off. */
+  /**
+   * Wait for the videos to be complete, hash every file and write the manifest. The contexts
+   * must be closed first, by closing them or the browser.
+   */
   finish(): Promise<EvidenceManifest>
 }
 
@@ -77,16 +81,16 @@ export async function startEvidence({
   await mkdir(dir, { recursive: true })
   if ((await readdir(dir)).length > 0) throw new Error(`evidence directory ${dir} is not empty`)
   const createdAt = new Date().toISOString()
-  const openContexts = new Set<BrowserContext>()
+  const contexts = new Set<BrowserContext>()
+  const pages = new Set<Page>()
   let finished = false
 
   const assertOpen = () => {
     if (finished) throw new Error(`evidence bundle ${dir} is already finished`)
   }
   const track = (context: BrowserContext) => {
-    if (openContexts.has(context)) return
-    openContexts.add(context)
-    context.once('close', () => openContexts.delete(context))
+    contexts.add(context)
+    for (const page of context.pages()) pages.add(page)
   }
 
   return {
@@ -120,9 +124,16 @@ export async function startEvidence({
 
     async finish() {
       assertOpen()
-      if (openContexts.size > 0) {
+      if ([...contexts].some((context) => !context.isClosed())) {
         throw new Error('close the browser context before finish(): its video is still recording')
       }
+      // Captured pages name their videos, which may not be on disk yet; the directory has the rest.
+      const expected = await Promise.all([...pages].map((page) => page.video()?.path()))
+      // A retry goes by the directory alone, so a cut-off video can be deleted and left out.
+      pages.clear()
+      const found = (await listFiles(dir)).map((path) => resolve(dir, path))
+      const videos = [...expected, ...found].filter((path) => path?.endsWith('.webm'))
+      await Promise.all([...new Set(videos)].map((path) => waitForVideo(path!)))
       const manifest: EvidenceManifest = {
         createdAt,
         label,
@@ -150,14 +161,18 @@ function describeCookie(cookie: Cookie, site: string): CookieEvidence {
   }
 }
 
-async function hashFiles(dir: string): Promise<EvidenceFile[]> {
+/** Every file under the directory, relative to it, with forward slashes. */
+async function listFiles(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { recursive: true, withFileTypes: true })
-  const paths = entries
+  return entries
     .filter((entry) => entry.isFile())
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join('/'))
     .sort()
+}
+
+async function hashFiles(dir: string): Promise<EvidenceFile[]> {
   return Promise.all(
-    paths.map(async (path) => {
+    (await listFiles(dir)).map(async (path) => {
       const body = await readFile(join(dir, path))
       return { path, bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') }
     }),

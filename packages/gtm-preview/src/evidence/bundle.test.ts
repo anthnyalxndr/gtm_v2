@@ -4,7 +4,8 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Browser, Page } from 'playwright'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { webm } from './fixtures/webm'
 import { contextOptionsFor, startEvidence, type EvidenceManifest } from './index'
 
 // These tests need no Chromium: only version() is read before a page or context is involved.
@@ -36,7 +37,8 @@ describe('finish', () => {
   it('lists every file in the bundle with its byte size and sha256', async () => {
     const evidence = await startEvidence({ dir, label: 'before consent', browser })
     await mkdir(join(dir, 'video'))
-    await writeFile(join(dir, 'video', 'b.webm'), 'abc')
+    const video = webm('abc')
+    await writeFile(join(dir, 'video', 'b.webm'), video)
     await writeFile(join(dir, 'a.png'), '')
     const returned = await evidence.finish()
 
@@ -50,8 +52,8 @@ describe('finish', () => {
       },
       {
         path: 'video/b.webm',
-        bytes: 3,
-        sha256: createHash('sha256').update('abc').digest('hex'),
+        bytes: video.length,
+        sha256: createHash('sha256').update(video).digest('hex'),
       },
     ])
   })
@@ -79,6 +81,30 @@ describe('finish', () => {
     await evidence.finish()
     await expect(evidence.finish()).rejects.toThrow(/already finished/)
     await expect(evidence.snapshot({} as Page, 'late')).rejects.toThrow(/already finished/)
+  })
+})
+
+describe('finish after a recording was cut off', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('reports the video, then finishes without it once it has been deleted', async () => {
+    const video = join(dir, 'cut.webm')
+    const page = {
+      context: () => context,
+      screenshot: async () => Buffer.from('png'),
+      video: () => ({ path: async () => video }),
+    } as unknown as Page
+    const context = { isClosed: () => true, pages: () => [page] }
+    const evidence = await startEvidence({ dir, label: 'run', browser })
+    const png = await evidence.snapshot(page, 'home')
+    await writeFile(video, webm('frames', 'unknown'))
+
+    // Each look at the clock is a minute later, so the wait times out at once.
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => (now += 60_000))
+    await expect(evidence.finish()).rejects.toThrow(/cut\.webm is not complete/)
+    await rm(video)
+    expect((await evidence.finish()).files.map((f) => f.path)).toEqual([png])
   })
 })
 
