@@ -22,7 +22,8 @@ export class RecordStream {
  * accepts. Taking the action as an argument puts the cut-off before it, so a record the page
  * pushed while loading does not count and one pushed inside a click handler does. Records reach
  * Node as they happen, so the action may navigate. Resolves once the action has finished too,
- * so its failure is never lost; the timeout covers both.
+ * so its failure is never lost; the timeout covers both. Each record's `capturedAt` comes from
+ * the page's clock and is compared with Node's, so a page clock set in the past hides every record.
  */
 export async function waitForRecord(
   stream: Pick<RecordStream, 'subscribe'>,

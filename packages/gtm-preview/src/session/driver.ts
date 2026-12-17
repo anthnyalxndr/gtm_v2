@@ -16,6 +16,8 @@ export interface DriverContext {
    * Start `action` and resolve with the first debug record captured after it began for which
    * `predicate` returns true. Records the page pushed earlier never count. Rejects when no such
    * record has come, or the action has not finished, within `timeoutMs` (default 10 seconds).
+   * Needs the page's real clock: a record's time comes from the page and is compared with Node's,
+   * so a page clock set in the past (`context.clock.setFixedTime`) makes every record too early.
    */
   waitForRecord: (
     predicate: (record: RawRecord) => boolean,
