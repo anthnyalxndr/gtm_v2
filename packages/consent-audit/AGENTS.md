@@ -164,9 +164,13 @@ phases captured before that."
   did that would leave the frame reporting no click at all, so Node asks CDP at once
   (`DOMDebugger.getEventListeners` on the window, from the frame's main-world context, which lists
   the page's listeners) and counts the loss when the answer is yes or cannot be had. Each wait
-  awaits those answers before it decides. The tests "does not blame the page for an ad that fills
-  a friendly iframe while loading", "warns when a click of the wait lands in a friendly iframe the
-  page rewrote" and "warns when the page puts a listener ahead of the monitor in a friendly
+  awaits those answers before it decides. The exception follows the document, not the frame. A
+  frame keeps its id when it navigates, so clicks and losses are kept by the frame's id together
+  with the id of the monitor world's context in that document, and a friendly frame that later
+  loads a URL is treated like any frame loaded from a URL. The tests "does not blame the page for
+  an ad that fills a friendly iframe while loading", "warns when a click of the wait lands in a
+  friendly iframe the page rewrote", "treats a friendly iframe that later loads a real URL like
+  any other frame" and "warns when the page puts a listener ahead of the monitor in a friendly
   iframe" pin the rule.
 - Known limit: gtm-preview's own debug-record binding still goes through the main-world
   controller. A hostile page could push a fake `CONSENT_STATE` update and make

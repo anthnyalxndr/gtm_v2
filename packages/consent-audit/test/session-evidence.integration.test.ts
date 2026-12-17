@@ -540,6 +540,22 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect((await evidence.finish()).warnings).toEqual([MONITOR_LOST_WARNING])
   })
 
+  it('treats a friendly iframe that later loads a real URL like any other frame', async () => {
+    // The exception follows the document, not the frame: the frame keeps its id when it
+    // navigates, but its new document has a monitor of its own that nothing erased.
+    await page.goto(site.baseUrl + '/friendly-iframe.html')
+    await page.frameLocator('iframe').locator('#ad').waitFor()
+    const child = page.frames()[1]!
+    await child.goto(site.baseUrl + '/cookiebot.html')
+    const frame = page.frameLocator('iframe')
+    await frame.locator('#cta').waitFor()
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(() => frame.locator('#cta').click(), page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([])
+  })
+
   it('warns when the page puts a listener ahead of the monitor in a friendly iframe', async () => {
     // The choice click in the frame is stopped before the monitor sees it, so the frame reports
     // no click. Only the other click is seen, which alone would pass for the choice.

@@ -182,22 +182,23 @@ export async function startSessionEvidence(opts: {
   const monitors = new Map<Page, Promise<Monitor | undefined>>()
   // A frame's monitor reported that the page erased its listener (it reinstalled it at once).
   let losses = 0
-  // Friendly iframes the page filled after they were created: their initial about:blank was
-  // rewritten, as ad tags do, which matters only if the choice is clicked in one of them, or if
-  // the page put a listener of its own ahead of the monitor there.
+  // The documents of friendly iframes the page filled after they were created: their initial
+  // about:blank was rewritten, as ad tags do, which matters only if the choice is clicked in one
+  // of them, or if the page put a listener of its own ahead of the monitor there. Kept by
+  // document, not frame: a frame keeps its id when it navigates, and its next document is whole.
   const rewrittenBlank = new Set<string>()
   // Those questions to CDP, still unanswered; a wait waits for them before it decides.
   const pending = new Set<Promise<void>>()
-  // The frame of each click, in the order of `clicks`, when CDP named it.
-  const clickFrames: (string | undefined)[] = []
+  // The document of each click, in the order of `clicks`, when CDP named it.
+  const clickDocs: (string | undefined)[] = []
   const onClick: MonitorEvents = {
-    click: (trusted, frame) => {
+    click: (trusted, doc) => {
       clicks.push({ at: Date.now(), trusted })
-      clickFrames.push(frame)
+      clickDocs.push(doc)
     },
-    lost: (frame, blank, pageListenerFirst) => {
-      if (!blank || !frame) return void losses++
-      rewrittenBlank.add(frame)
+    lost: (doc, blank, pageListenerFirst) => {
+      if (!blank || !doc) return void losses++
+      rewrittenBlank.add(doc)
       // Only a capture listener the page added before the monitor put its own back can run ahead
       // of it and stop a click unseen, so it is asked about now. One added later runs after it.
       const asked = pageListenerFirst().then((first) => {
@@ -280,7 +281,7 @@ export async function startSessionEvidence(opts: {
       } finally {
         // Taken before anything is awaited, so a later click is not part of this wait.
         waits.push(clicks.slice(before))
-        const frames = clickFrames.slice(before)
+        const docs = clickDocs.slice(before)
         await Promise.all(pending)
         // A loss up to now counts: the listener was back at once, but a listener of the page added
         // in the same task as document.open() comes before it and can stop a click. The check of
@@ -288,7 +289,7 @@ export async function startSessionEvidence(opts: {
         if (page && !(await stillLive(page))) monitorLost = true
         if (losses > 0) monitorLost = true
         // A rewritten friendly iframe counts only when a click of this wait landed in it.
-        if (frames.some((f) => f !== undefined && rewrittenBlank.has(f))) monitorLost = true
+        if (docs.some((d) => d !== undefined && rewrittenBlank.has(d))) monitorLost = true
       }
     },
 
@@ -341,17 +342,21 @@ interface Monitor {
   live(): Promise<boolean>
 }
 
-/** What a monitor reports, from any frame it runs in, with that frame's CDP id when known. */
+/**
+ * What a monitor reports, from any frame it runs in. `doc` names the document it came from, when
+ * CDP knows it: the frame's id and the id of the monitor world's context in it, which a new
+ * document of the same frame does not share.
+ */
 export interface MonitorEvents {
-  click(trusted: boolean, frame: string | undefined): void
+  click(trusted: boolean, doc: string | undefined): void
   /**
-   * The page erased the monitor's listener in a frame. It was put back in the same microtask.
-   * `blank` when the frame was a child's initial about:blank, as a friendly iframe is.
+   * The page erased the monitor's listener in a document. It was put back in the same microtask.
+   * `blank` when the document was a child frame's initial about:blank, as a friendly iframe's is.
    * `pageListenerFirst` asks CDP whether the frame's window holds a capture click listener of the
    * page, which would have been added ahead of the one the monitor put back. It answers true when
    * it cannot tell.
    */
-  lost(frame: string | undefined, blank: boolean, pageListenerFirst: () => Promise<boolean>): void
+  lost(doc: string | undefined, blank: boolean, pageListenerFirst: () => Promise<boolean>): void
 }
 
 /**
@@ -377,9 +382,10 @@ export async function startMonitor(session: CDPSession, events: MonitorEvents): 
   session.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
     if (name !== BINDING) return
     const frame = frameOf.get(executionContextId)
-    if (payload === 'trusted' || payload === 'scripted') events.click(payload === 'trusted', frame)
+    const doc = frame === undefined ? undefined : `${frame}/${executionContextId}`
+    if (payload === 'trusted' || payload === 'scripted') events.click(payload === 'trusted', doc)
     else if (payload === 'lost' || payload === 'lost-blank') {
-      events.lost(frame, payload === 'lost-blank', () => pageCaptureListener(frame))
+      events.lost(doc, payload === 'lost-blank', () => pageCaptureListener(frame))
     }
   })
   // Sent together, not one after another: the setup races gtm-preview's first navigation, and
