@@ -109,7 +109,7 @@ Another package in this workspace can run a session itself. It depends on this o
 
 The import resolves to `dist/`, so run `pnpm build` after a change here before using it from a
 sibling. Resolving codes through the Tag Manager API is still private to the CLI (`prepare` in
-`src/index.ts`).
+`src/cli/prepare.ts`).
 
 `RunOptions` takes these hooks, all optional, in the order they apply:
 

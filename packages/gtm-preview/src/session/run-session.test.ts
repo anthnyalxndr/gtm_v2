@@ -14,6 +14,8 @@ const fake = vi.hoisted(() => ({
   status: {} as Record<string, number>,
   /** Containers the page asks for only when `requestLate` is called, after it has loaded. */
   late: [] as string[],
+  /** Containers the page loads that the scenario does not name. */
+  unnamed: [] as string[],
   clickError: undefined as Error | undefined,
   newContextError: undefined as Error | undefined,
 }))
@@ -31,6 +33,7 @@ vi.mock('playwright', () => {
           request: () => ({ url: () => url, postData: () => null }),
           fetch: async () => ({ status: () => fake.status[id] ?? 200 }),
           fulfill: async () => {},
+          continue: async () => {},
         }
         for (const [match, handler] of routes) {
           if (typeof match === 'function' && match(new URL(url))) await handler(route)
@@ -44,6 +47,7 @@ vi.mock('playwright', () => {
       goto: async () => {
         fake.calls.push('goto')
         await request(CONTAINERS.filter((id) => !fake.late.includes(id)))
+        await request(fake.unnamed)
       },
       requestLate: () => request(fake.late),
       click: async () => {
@@ -115,6 +119,7 @@ beforeEach(() => {
   fake.status = {}
   fake.newContextError = undefined
   fake.late = []
+  fake.unnamed = []
   fake.clickError = undefined
 })
 
@@ -171,6 +176,19 @@ describe('runSession hooks', () => {
     expect(report.errors[0]).toBe(`the ${name} hook failed and ended the run: boom`)
     for (const call of neverRun) expect(fake.calls).not.toContain(call)
     expect(fake.calls.slice(-2)).toEqual(['context closed', 'browser closed'])
+  })
+
+  it('puts the hook message before a warning recorded while the page loaded', async () => {
+    fake.unnamed = ['GTM-UNNAMED']
+    const afterLoad = async () => Promise.reject(new Error('boom'))
+    const raw = await runSession(scenario(), { afterLoad })
+    expect(raw.errors).toEqual([
+      'the afterLoad hook failed and ended the run: boom',
+      expect.stringContaining(
+        'container GTM-UNNAMED is on the page but the scenario does not name',
+      ),
+      'no EVENT_STARTED records: the debug build did not run',
+    ])
   })
 
   it('blames nothing on the page when the run ended before it loaded', async () => {
