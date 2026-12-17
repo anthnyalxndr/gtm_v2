@@ -55,6 +55,9 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
 
   const readManifest = async () =>
     JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as EvidenceManifest
+  /** Not page.setContent: it reopens the document, which removes the listener that sees clicks. */
+  const setBody = (html: string) =>
+    page.evaluate((html) => void (document.body.innerHTML = html), html)
   const silent = () => {}
   const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 20))
 
@@ -116,7 +119,9 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
 
     const { phases, warnings } = await evidence.finish()
     // Several clicks leave open which of them was the choice, so the reader is told.
-    expect(warnings).toEqual([expect.stringMatching(/2 clicks/)])
+    expect(warnings).toEqual([
+      expect.stringMatching(/2 clicks.*\(2 ordinary, 0 made by a script\)/),
+    ])
     expect(phases.map((w) => w.phase)).toEqual(['before-consent', 'after-consent', 'end'])
     expect(phases[0]!.until).toBeGreaterThan(between)
     expect(phases[0]!.until).toBeLessThanOrEqual(landed)
@@ -140,7 +145,9 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     await evidence.capture('after-consent', page)
     const { phases, warnings } = await evidence.finish()
     expect(phases[0]!.until).toBeLessThanOrEqual(landed)
-    expect(warnings).toEqual([])
+    expect(warnings).toEqual([
+      expect.stringMatching(/2 clicks.*\(1 ordinary, 1 made by a script\)/),
+    ])
   })
 
   it('takes a scripted click for the choice when the driver made no other', async () => {
@@ -156,7 +163,64 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     await evidence.capture('after-consent', page)
     const { phases, warnings } = await evidence.finish()
     expect(phases[0]!.until).toBeLessThanOrEqual(landed)
-    expect(warnings).toEqual([])
+    expect(warnings).toEqual([
+      expect.stringMatching(/1 click .*\(0 ordinary, 1 made by a script\)/),
+    ])
+  })
+
+  it('warns of nothing when the only click was an ordinary one', async () => {
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(() => page.click('#cta'))
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([])
+  })
+
+  it('warns when an ordinary click opens the settings and a scripted one makes the choice', async () => {
+    await setBody('<button id="settings">Settings</button><button id="allow">Allow</button>')
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click('#settings')
+      await tick()
+      await page.locator('#allow').dispatchEvent('click')
+    })
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    const { warnings } = await evidence.finish()
+    expect(warnings).toEqual([expect.stringMatching(/\(1 ordinary, 1 made by a script\)/)])
+    expect(warnings[0]).toMatch(/wrong phase, in either direction/)
+  })
+
+  it('warns when the page clicks something and the choice itself fires no click', async () => {
+    await setBody('<a id="other" href="#x">Other</a><button id="allow">Allow</button>')
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.evaluate(() => {
+        const allow = document.querySelector<HTMLElement>('#allow')!
+        // A banner that closes on mousedown: the button is gone before a click can happen.
+        allow.addEventListener('mousedown', () => allow.remove())
+        document.querySelector<HTMLElement>('#other')!.click()
+      })
+      await tick()
+      await page.click('#allow')
+      expect(await page.locator('#allow').count()).toBe(0)
+    })
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([
+      expect.stringMatching(/1 click .*\(0 ordinary, 1 made by a script\).*wrong phase/),
+    ])
+  })
+
+  it('writes its warnings without the names of our functions', async () => {
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click('#cta')
+      await page.click('#cta')
+    })
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings.join()).not.toMatch(/ctx\.|waitForConsentUpdate/)
   })
 
   it('ends before-consent where the consent driver ended, with a warning, when it saw no click', async () => {
@@ -169,7 +233,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     const { phases, warnings } = await evidence.finish()
     expect(phases[0]!.until).toBeGreaterThanOrEqual(ended)
     expect(phases[0]!.until).toBeLessThan(phases[1]!.until!)
-    expect(warnings).toEqual([expect.stringMatching(/waitForConsentUpdate/)])
+    expect(warnings).toEqual([expect.stringMatching(/saw no click/)])
   })
 
   it('sees a click inside a frame, where many banners live', async () => {

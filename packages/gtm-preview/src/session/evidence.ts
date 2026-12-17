@@ -50,7 +50,7 @@ export async function startSessionEvidence(opts: {
   const clicks: { at: number; trusted: boolean }[] = []
   let choiceAt: number | undefined
   let choiceUnseen = false
-  let choiceClicks = 0
+  const choiceClicks = { ordinary: 0, scripted: 0 }
   let captured = false
 
   const phases = (): PhaseWindow[] =>
@@ -97,7 +97,8 @@ export async function startSessionEvidence(opts: {
       // Playwright's clicks are trusted. A page script's element.click() is not, and one that
       // follows the choice must not move the boundary past hits the visitor consented to.
       const trusted = seen.filter((click) => click.trusted)
-      choiceClicks += trusted.length
+      choiceClicks.ordinary += trusted.length
+      choiceClicks.scripted += seen.length - trusted.length
       choiceAt = (trusted.at(-1) ?? seen.at(-1))?.at ?? choiceAt
     },
 
@@ -112,13 +113,16 @@ export async function startSessionEvidence(opts: {
       const warnings = omitted.map((v) => `evidence: video ${v.path} was left out: ${v.reason}`)
       if (choiceUnseen) {
         warnings.push(
-          'evidence: no click was seen inside ctx.waitForConsentUpdate(), so the moment of the choice is unknown; before-consent ends where the consent driver ended, and a hit that left between the choice and that point is counted as before-consent',
+          'evidence: The tool saw no click while the consent choice was being made, so it does not know when the choice was made. It counted every hit sent before the consent step finished as before consent, which may include hits sent after the choice.',
         )
-      }
-      if (choiceClicks > 1) {
-        warnings.push(
-          `evidence: the consent driver made ${choiceClicks} clicks inside ctx.waitForConsentUpdate(); before-consent ends at the last of them, so if an earlier one was the choice, a hit that left in between is counted as before-consent`,
-        )
+      } else if (capturedAt.some(({ phase }) => phase === 'after-consent')) {
+        const { ordinary, scripted } = choiceClicks
+        const total = ordinary + scripted
+        if (total !== 1 || ordinary !== 1) {
+          warnings.push(
+            `evidence: The tool saw ${total} click${total === 1 ? '' : 's'} while the consent choice was being made (${ordinary} ordinary, ${scripted} made by a script) and cannot tell for certain which click, if any, was the choice. Hits sent around the time of the choice may be in the wrong phase, in either direction.`,
+          )
+        }
       }
       return { evidence: { dir, files, omitted, cookies }, phases: phases(), warnings }
     },
