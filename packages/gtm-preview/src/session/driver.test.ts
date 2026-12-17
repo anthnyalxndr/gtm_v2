@@ -74,19 +74,23 @@ describe('ctx.waitForConsentUpdate', () => {
     )
   })
 
-  it('says when the choice is made, before the click', async () => {
+  it('lets the caller watch the whole wait, from before the click until the update', async () => {
     const order: string[] = []
     const records: unknown[] = []
     const ctx = driverContext(
       pageWith(records),
       () => {},
-      () => order.push('choice'),
+      async (wait) => {
+        order.push('watch')
+        await wait()
+        order.push('updated')
+      },
     )
     await ctx.waitForConsentUpdate(async () => {
       order.push('click')
       records.push(consent('update', soon()))
     })
-    expect(order).toEqual(['choice', 'click'])
+    expect(order).toEqual(['watch', 'click', 'updated'])
   })
 
   it('reports a click that fails as itself', async () => {

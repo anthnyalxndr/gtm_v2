@@ -64,24 +64,23 @@ export async function loadDriver(driverPath: string): Promise<Driver> {
   return mod.default as Driver
 }
 
-/** `onChoice` is called as a driver is about to click a banner inside `waitForConsentUpdate`. */
+/**
+ * Runs a driver's `waitForConsentUpdate`, from before its click until GTM has recorded the
+ * update. The click lands somewhere in between: Playwright first waits for the button to be
+ * visible, still and uncovered.
+ */
+export type WatchChoice = (wait: () => Promise<void>) => Promise<void>
+
 export function driverContext(
   page: Page,
   log: (line: string) => void,
-  onChoice: () => void = () => {},
+  watchChoice: WatchChoice = (wait) => wait(),
 ): DriverContext {
   return {
     waitForEvent: (event, opts = {}) =>
       waitForGtmEvent(page, event, opts.timeoutMs ?? 10_000, opts.count ?? 1),
     waitForConsentUpdate: (click, opts = {}) =>
-      waitForConsentUpdate(
-        page,
-        () => {
-          onChoice()
-          return click()
-        },
-        opts.timeoutMs ?? 10_000,
-      ),
+      watchChoice(() => waitForConsentUpdate(page, click, opts.timeoutMs ?? 10_000)),
     log,
   }
 }
@@ -91,10 +90,10 @@ export async function runDriver(
   driverPath: string,
   page: Page,
   log: (line: string) => void,
-  onChoice?: () => void,
+  watchChoice?: WatchChoice,
 ): Promise<void> {
   try {
-    await driver(page, driverContext(page, log, onChoice))
+    await driver(page, driverContext(page, log, watchChoice))
   } catch (err) {
     if (err instanceof DriverError) throw err
     throw new DriverError(driverPath, err instanceof Error ? err.message : String(err), {

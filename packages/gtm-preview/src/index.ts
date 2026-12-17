@@ -18,6 +18,7 @@ import {
 } from './scenario/schema'
 import { defaultCacheFile } from './auth/code-cache'
 import { EnvironmentCodeError, EnvironmentCodeResolver } from './auth/environment-codes'
+import { runWithCodeRetry } from './session/code-retry'
 import { driverFromCodegen } from './session/codegen-to-driver'
 import { DriverError } from './session/driver'
 import { ContainerLoadError, runSession } from './session/run-session'
@@ -169,18 +170,15 @@ async function run(command: RunCommand): Promise<number> {
     evidenceDir: command.evidenceDir,
     log: (l: string) => console.error(l),
   }
-  let scenario = await prepare(loaded, resolver, command.refresh, command.workspace)
-  let raw
-  try {
-    raw = await runSession(scenario, runOpts)
-  } catch (err) {
-    // A cached code that stopped working means the environment was reauthorized. Try once more.
-    if (!(err instanceof ContainerLoadError) || scenario.codeSource !== 'cache') throw err
-    console.error('container rejected the cached code; refetching it and retrying once')
-    await resolver.invalidate(scenario.container.id, scenario.container.environment)
-    scenario = await prepare(loaded, resolver, true, command.workspace)
-    raw = await runSession(scenario, runOpts)
-  }
+  const prepared = await prepare(loaded, resolver, command.refresh, command.workspace)
+  const { scenario, raw } = await runWithCodeRetry({
+    scenario: prepared,
+    run: (s) => runSession(s, runOpts),
+    invalidate: () => resolver.invalidate(prepared.container.id, prepared.container.environment),
+    refetch: () => prepare(loaded, resolver, true, command.workspace),
+    evidenceDir: command.evidenceDir,
+    log: runOpts.log,
+  })
   const meta = {
     scenario: { name: scenario.name, startUrl: scenario.startUrl },
     container: { id: scenario.container.id, environment: scenario.container.environment },

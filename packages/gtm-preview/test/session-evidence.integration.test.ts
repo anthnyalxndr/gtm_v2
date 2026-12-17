@@ -34,7 +34,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
   const open = async () => {
     evidence = await startSessionEvidence({ dir, label: 'fixture', browser })
     context = await browser.newContext(evidence.contextOptions)
-    evidence.attach(context)
+    await evidence.attach(context)
     // The fixture page asks for Google's hosts; nothing but the fixture server may be reached.
     await context.route(
       (url) => url.origin !== site.baseUrl,
@@ -56,13 +56,14 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
   const readManifest = async () =>
     JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as EvidenceManifest
   const silent = () => {}
-  const tick = () => new Promise((resolve) => setTimeout(resolve, 20))
+  const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 20))
 
   it('returns the files of the manifest and the cookie jar as it stood at each phase', async () => {
     const setCookie = (name: string) =>
       context.addCookies([{ name, value: 'v', url: site.baseUrl }])
     await setCookie('first')
     await evidence.capture('before-consent', page)
+    await evidence.watchChoice(() => page.click('#cta'))
     await setCookie('second')
     await evidence.capture('after-consent', page)
     await setCookie('third')
@@ -73,8 +74,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect(result.dir).toBe(dir)
     expect(result.files).toEqual(manifest.files)
     expect(result.omitted).toEqual([])
-    // Nothing said when the banner was clicked, so the first window is only an estimate.
-    expect(warnings).toEqual([expect.stringMatching(/waitForConsentUpdate/)])
+    expect(warnings).toEqual([])
     const kinds = result.files.map((f) => f.path.replace(/^\d{8}T\d{6}\.\d{3}Z-/, ''))
     expect(kinds.filter((k) => !k.endsWith('.webm')).sort()).toEqual([
       'after-consent.cookies.json',
@@ -92,15 +92,24 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect(names('end')).toEqual(['first', 'second', 'third'])
   })
 
-  it('ends before-consent at the banner click, so a hit before it stays pre-consent', async () => {
+  it('ends before-consent at the last click the page received during the wait', async () => {
     await evidence.capture('before-consent', page)
-    await tick()
-    const before = Date.now()
-    evidence.choiceMade()
-    const after = Date.now()
-    await tick()
-    // A banner with a second click has already had its choice.
-    evidence.choiceMade()
+    await page.click('#cta')
+    let between = 0
+    let landed = 0
+    await evidence.watchChoice(async () => {
+      // A first click that opens the banner's settings, then the one that makes the choice.
+      await page.click('#cta')
+      await tick()
+      between = Date.now()
+      await tick()
+      await page.click('#cta')
+      await tick()
+      landed = Date.now()
+      await tick()
+    })
+    await page.click('#cta')
+    evidence.consentDriverDone()
     await evidence.capture('after-consent', page)
     const captured = Date.now()
     await evidence.capture('end', page)
@@ -108,11 +117,33 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     const { phases, warnings } = await evidence.finish()
     expect(warnings).toEqual([])
     expect(phases.map((w) => w.phase)).toEqual(['before-consent', 'after-consent', 'end'])
-    expect(phases[0]!.until).toBeGreaterThanOrEqual(before)
-    expect(phases[0]!.until).toBeLessThanOrEqual(after)
-    expect(phases[1]!.until).toBeGreaterThan(after)
+    expect(phases[0]!.until).toBeGreaterThan(between)
+    expect(phases[0]!.until).toBeLessThanOrEqual(landed)
+    expect(phases[1]!.until).toBeGreaterThan(landed)
     expect(phases[1]!.until).toBeLessThanOrEqual(captured)
     expect(phases[2]).toEqual({ phase: 'end' })
+  })
+
+  it('ends before-consent where the consent driver ended, with a warning, when it saw no click', async () => {
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(tick)
+    const ended = Date.now()
+    evidence.consentDriverDone()
+    await tick()
+    await evidence.capture('after-consent', page)
+    const { phases, warnings } = await evidence.finish()
+    expect(phases[0]!.until).toBeGreaterThanOrEqual(ended)
+    expect(phases[0]!.until).toBeLessThan(phases[1]!.until!)
+    expect(warnings).toEqual([expect.stringMatching(/waitForConsentUpdate/)])
+  })
+
+  it('sees a click inside a frame, where many banners live', async () => {
+    await page.setContent('<iframe srcdoc="<button>Allow</button>"></iframe>')
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(() => page.frameLocator('iframe').getByRole('button').click())
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([])
   })
 
   it('ends before-consent once it is captured when nothing is clicked', async () => {
@@ -197,9 +228,11 @@ describe.skipIf(!enabled)('runSession with an evidence directory and no containe
       .sort()
   }
 
-  it('writes three phases under accept, and a hit before the click is before-consent', async () => {
+  it('counts a hit as before-consent until the click lands, however long the banner takes', async () => {
+    const startUrl = site.baseUrl + '/slow-banner.html'
     const raw = await run({
-      consent: { path: 'accept', driver: './fixtures/drivers/consent-without-gtm.mjs' },
+      startUrl,
+      consent: { path: 'accept', driver: './fixtures/drivers/slow-banner-accept.mjs' },
       driver: './fixtures/drivers/flow-ping.mjs',
     })
     expect(raw.errors.filter((e) => e.startsWith('evidence'))).toEqual([])
@@ -213,20 +246,16 @@ describe.skipIf(!enabled)('runSession with an evidence directory and no containe
       'video',
     ])
     const report = buildReport(raw, {
-      scenario: { name: 'fixture', startUrl: site.baseUrl + '/' },
+      scenario: { name: 'fixture', startUrl },
       container: { id: 'GTM-ABSENT1', environment: 2 },
       hitPolicy: 'dry',
     })
-    const phaseOf = Object.fromEntries(report.hits.map((h) => [h.params.en ?? h.vendor, h.phase]))
-    expect(phaseOf).toEqual({
-      // Sent by the page as it loaded.
-      fixture_ping: 'before-consent',
-      google_ads: 'before-consent',
-      floodlight: 'before-consent',
-      before_click: 'before-consent',
-      after_click: 'after-consent',
-      flow: 'end',
-    })
+    expect(report.hits.map((h) => [h.eventName, h.phase])).toEqual([
+      ['on_load', 'before-consent'],
+      ['while_sliding', 'before-consent'],
+      ['after_click', 'after-consent'],
+      ['flow', 'end'],
+    ])
     expect(Object.keys(report.evidence!.cookies)).toEqual([
       'before-consent',
       'after-consent',

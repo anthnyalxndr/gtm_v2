@@ -85,7 +85,7 @@ export async function runSession(
       ...contextOptionsFor(scenario.consent.path),
       ...evidence?.contextOptions,
     })
-    evidence?.attach(context)
+    await evidence?.attach(context)
     if (scenario.consent.path === 'gpc') await context.addInitScript(gpcInitScript())
     if (opts.recordTo && !scenario.consentDriverPath) await enableRecorder(context, opts.recordTo)
     const page = await context.newPage()
@@ -232,10 +232,9 @@ export async function runSession(
     try {
       if (consentDriver && scenario.consentDriverPath) {
         log(`consent ${scenario.consent.path}: ${scenario.consentDriverPath}`)
-        await runDriver(consentDriver, scenario.consentDriverPath, page, log, () =>
-          evidence?.choiceMade(),
-        )
+        await runDriver(consentDriver, scenario.consentDriverPath, page, log, evidence?.watchChoice)
         if (evidence) {
+          evidence.consentDriverDone()
           await settle()
           await evidence.capture('after-consent', page)
         }

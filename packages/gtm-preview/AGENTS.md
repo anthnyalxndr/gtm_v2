@@ -115,10 +115,14 @@ and with evidence on the session waits `settleMs` before each capture.
 - **`after-consent` exists only under `accept` and `decline`.** Under `none` and `gpc` the hits of
   the flow are in `end`, although nobody consented to them. Read a phase together with
   `report.consent.path`.
-- **The banner click is the moment a driver calls `ctx.waitForConsentUpdate()`.** A hit that
-  leaves while the driver looks for the button is therefore `before-consent`, and so is a hit in the
-  same millisecond as the click. For a driver that clicks any other way the phase ends where the
-  driver started, and the report carries a warning.
+- **The banner click is the click event the page receives**, reported by a listener that runs before
+  any page script, in every frame. Of the clicks during `ctx.waitForConsentUpdate()` the last one
+  counts. The call itself is not the boundary: Playwright first waits for the button to be visible,
+  still and uncovered, and a tracker can fire while the banner slides in. Such a hit is
+  `before-consent`, and so is one that reaches us in the same millisecond as the click.
+- **When no click is seen there**, because the driver clicks outside the helper or makes the choice
+  another way, `before-consent` ends where the consent driver ended and the report carries a
+  warning. That can count a consented hit as pre-consent, and never the other way round.
 - **The report repeats the bundle.** `evidence` holds the directory as given, the manifest's `files`
   and `omitted`, and the cookie snapshot of each phase. Every hit has a `phase`. Without the flag
   neither field is written and the report is byte for byte what it was. Both are optional, so the
@@ -126,7 +130,9 @@ and with evidence on the session waits `settleMs` before each capture.
 - **A failed run keeps what it captured.** After the first capture the runner closes the context and
   writes the manifest before it reports the failure, so a bundle with no `end` files came from a run
   that did not finish. Before the first capture it deletes the video and leaves the directory empty.
-  The CLI depends on that when it retries with a fresh environment code.
+- **A rejected environment code is retried only into an empty directory** (`code-retry.ts`). A site
+  that loads GTM after consent is rejected after the first capture. The CLI then drops the cached
+  code and asks for a new run into a new directory.
 
 The bundle holds these files:
 
