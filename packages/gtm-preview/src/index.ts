@@ -92,6 +92,7 @@ async function resolveExtras(
         id: spec.id,
         environment: spec.environment,
         authCode: fromEnv,
+        codeSource: 'env',
         authCodeEnv: spec.authCodeEnv,
       })
       continue
@@ -100,7 +101,12 @@ async function resolveExtras(
     console.error(
       `also instrumenting ${spec.id}: environment ${code.environmentName || code.environmentId} (env-${code.environmentId}) code from ${code.source}`,
     )
-    out.push({ id: spec.id, environment: code.environmentId, authCode: code.authCode })
+    out.push({
+      id: spec.id,
+      environment: code.environmentId,
+      authCode: code.authCode,
+      codeSource: code.source,
+    })
   }
   return out
 }
@@ -123,10 +129,14 @@ async function prepare(
       authCode: preview.authCode,
       container: { ...loaded.container, environment: preview.environmentId },
       containers: [
-        { id: loaded.container.id, environment: preview.environmentId, authCode: preview.authCode },
+        {
+          id: loaded.container.id,
+          environment: preview.environmentId,
+          authCode: preview.authCode,
+          codeSource: preview.source,
+        },
         ...(await resolveExtras(loaded, resolver, refresh)),
       ],
-      codeSource: preview.source,
       environmentName: preview.environmentName,
       environmentType: preview.environmentType ?? 'workspace',
     }
@@ -143,10 +153,14 @@ async function prepare(
     authCode: code.authCode,
     container: { ...loaded.container, environment: code.environmentId },
     containers: [
-      { id: loaded.container.id, environment: code.environmentId, authCode: code.authCode },
+      {
+        id: loaded.container.id,
+        environment: code.environmentId,
+        authCode: code.authCode,
+        codeSource: code.source,
+      },
       ...(await resolveExtras(loaded, resolver, refresh)),
     ],
-    codeSource: code.source,
     environmentName: code.environmentName,
     environmentType: code.environmentType,
   }
@@ -170,11 +184,10 @@ async function run(command: RunCommand): Promise<number> {
     evidenceDir: command.evidenceDir,
     log: (l: string) => console.error(l),
   }
-  const prepared = await prepare(loaded, resolver, command.refresh, command.workspace)
   const { scenario, raw } = await runWithCodeRetry({
-    scenario: prepared,
+    scenario: await prepare(loaded, resolver, command.refresh, command.workspace),
     run: (s) => runSession(s, runOpts),
-    invalidate: () => resolver.invalidate(prepared.container.id, prepared.container.environment),
+    invalidate: (id, environment) => resolver.invalidate(id, environment),
     refetch: () => prepare(loaded, resolver, true, command.workspace),
     evidenceDir: command.evidenceDir,
     log: runOpts.log,

@@ -13,7 +13,7 @@ import {
   type RunnableScenario,
 } from '../src/scenario/schema'
 import { startSessionEvidence, type SessionEvidenceRecorder } from '../src/session/evidence'
-import { runSession } from '../src/session/run-session'
+import { ContainerLoadError, runSession } from '../src/session/run-session'
 import { startFixtureSite, type FixtureSite } from './fixtures/site/server'
 
 // No secret is needed, so these run wherever `pnpm browsers` has been run. CI has no Chromium.
@@ -115,13 +115,48 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     await evidence.capture('end', page)
 
     const { phases, warnings } = await evidence.finish()
-    expect(warnings).toEqual([])
+    // Several clicks leave open which of them was the choice, so the reader is told.
+    expect(warnings).toEqual([expect.stringMatching(/2 clicks/)])
     expect(phases.map((w) => w.phase)).toEqual(['before-consent', 'after-consent', 'end'])
     expect(phases[0]!.until).toBeGreaterThan(between)
     expect(phases[0]!.until).toBeLessThanOrEqual(landed)
     expect(phases[1]!.until).toBeGreaterThan(landed)
     expect(phases[1]!.until).toBeLessThanOrEqual(captured)
     expect(phases[2]).toEqual({ phase: 'end' })
+  })
+
+  it('does not take a click the page makes itself after the choice for the choice', async () => {
+    await evidence.capture('before-consent', page)
+    let landed = 0
+    await evidence.watchChoice(async () => {
+      await page.click('#cta')
+      await tick()
+      landed = Date.now()
+      await tick()
+      await page.evaluate(() => document.querySelector<HTMLElement>('#cta')!.click())
+      await tick()
+    })
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    const { phases, warnings } = await evidence.finish()
+    expect(phases[0]!.until).toBeLessThanOrEqual(landed)
+    expect(warnings).toEqual([])
+  })
+
+  it('takes a scripted click for the choice when the driver made no other', async () => {
+    await evidence.capture('before-consent', page)
+    let landed = 0
+    await evidence.watchChoice(async () => {
+      await page.evaluate(() => document.querySelector<HTMLElement>('#cta')!.click())
+      await tick()
+      landed = Date.now()
+      await tick()
+    })
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    const { phases, warnings } = await evidence.finish()
+    expect(phases[0]!.until).toBeLessThanOrEqual(landed)
+    expect(warnings).toEqual([])
   })
 
   it('ends before-consent where the consent driver ended, with a warning, when it saw no click', async () => {
@@ -290,6 +325,30 @@ describe.skipIf(!enabled)('runSession with an evidence directory and no containe
     const container = { id: 'GTM-FIXTURE', environment: 2, authCodeEnv: 'NOT_A_CODE' }
     await expect(run({ container })).rejects.toThrow(/GTM-FIXTURE env-2 returned HTTP 4\d\d/)
     expect(await readdir(dir)).toEqual([])
+  }, 60_000)
+})
+
+describe.skipIf(!enabled)('a run whose containers are rejected', () => {
+  it('names every rejected container, the ones in alsoInstrument included', async () => {
+    const site = await startFixtureSite()
+    try {
+      const container = (id: string) => ({ id, environment: 2, authCodeEnv: 'NOT_A_CODE' })
+      const scenario = resolveScenario(
+        parseScenario({
+          name: 'rejected',
+          startUrl: site.baseUrl + '/two-containers.html',
+          container: container('GTM-FIXTURE'),
+          alsoInstrument: [container('GTM-SECOND')],
+        }),
+        { NOT_A_CODE: 'not-a-real-code' },
+      )
+      const err = await runSession(runnableFromEnv(scenario)).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(ContainerLoadError)
+      expect((err as ContainerLoadError).rejected).toEqual(['GTM-FIXTURE', 'GTM-SECOND'])
+      expect((err as Error).message).toMatch(/GTM-FIXTURE env-2.*GTM-SECOND env-2/)
+    } finally {
+      await site.close()
+    }
   }, 60_000)
 })
 

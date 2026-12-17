@@ -57,7 +57,17 @@ export interface RunOptions {
   evidenceDir?: string
 }
 
-export class ContainerLoadError extends Error {}
+/** Google refused one or more containers, which means their authorization codes are wrong. */
+export class ContainerLoadError extends Error {
+  constructor(
+    message: string,
+    /** Public ids of every container that was refused. */
+    public readonly rejected: readonly string[],
+    options?: { cause?: unknown },
+  ) {
+    super(message, options)
+  }
+}
 
 /**
  * Drive one scenario in a fresh Chromium context and return everything captured, with the
@@ -182,13 +192,17 @@ export async function runSession(
       : undefined
     const driver = scenario.driverPath ? await loadDriver(scenario.driverPath) : undefined
     const failIfContainerRejected = () => {
-      for (const container of scenario.containers) {
-        const status = statusById.get(container.id)
-        if (status === undefined || status === 200) continue
-        throw new ContainerLoadError(
-          `container ${container.id} env-${container.environment} returned HTTP ${status}; check the authorization code${container.authCodeEnv ? ` in ${container.authCodeEnv}` : ''}`,
-        )
-      }
+      const rejected = scenario.containers.filter((c) => (statusById.get(c.id) ?? 200) !== 200)
+      if (rejected.length === 0) return
+      throw new ContainerLoadError(
+        rejected
+          .map(
+            (c) =>
+              `container ${c.id} env-${c.environment} returned HTTP ${statusById.get(c.id)}; check the authorization code${c.authCodeEnv ? ` in ${c.authCodeEnv}` : ''}`,
+          )
+          .join('. '),
+        rejected.map((c) => c.id),
+      )
     }
     const redactSession = (): RawSession => {
       for (const container of scenario.containers) {

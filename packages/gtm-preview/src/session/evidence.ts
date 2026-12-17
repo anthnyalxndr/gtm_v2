@@ -17,8 +17,9 @@ export interface SessionEvidenceRecorder {
   /** Screenshot the page, save the cookie jar, and end the phase. */
   capture(phase: Phase, page: Page): Promise<void>
   /**
-   * Watch the consent driver make its click. The last click the page receives before GTM records
-   * the update is the choice, and it ends `before-consent`.
+   * Watch the consent driver make its click. The last click the page receives from the driver
+   * before GTM records the update is the choice, and it ends `before-consent`. A click that a
+   * script makes counts only when there is no other.
    */
   watchChoice: WatchChoice
   /** The consent driver has returned. Ends `before-consent` here if no choice was seen. */
@@ -46,9 +47,10 @@ export async function startSessionEvidence(opts: {
   const pages: Page[] = []
   let context: BrowserContext | undefined
   // When each click reached us. Hits are timed on arrival too, so the two are comparable.
-  const clicks: number[] = []
+  const clicks: { at: number; trusted: boolean }[] = []
   let choiceAt: number | undefined
   let choiceUnseen = false
+  let choiceClicks = 0
   let captured = false
 
   const phases = (): PhaseWindow[] =>
@@ -70,11 +72,13 @@ export async function startSessionEvidence(opts: {
     async attach(opened) {
       context = opened
       opened.on('page', (page) => pages.push(page))
-      await opened.exposeBinding(CLICK_BINDING, () => void clicks.push(Date.now()))
+      await opened.exposeBinding(CLICK_BINDING, (_source, trusted: boolean) => {
+        clicks.push({ at: Date.now(), trusted })
+      })
       // Runs before any page script and in every frame. The capture phase on the window comes
       // first, so no handler of the page can act on a click or stop it before it is reported.
       await opened.addInitScript(
-        `window.addEventListener('click', () => window[${JSON.stringify(CLICK_BINDING)}]?.(), true)`,
+        `window.addEventListener('click', (e) => window[${JSON.stringify(CLICK_BINDING)}]?.(e.isTrusted), true)`,
       )
     },
 
@@ -89,7 +93,12 @@ export async function startSessionEvidence(opts: {
     async watchChoice(wait) {
       const before = clicks.length
       await wait()
-      if (clicks.length > before) choiceAt = clicks.at(-1)
+      const seen = clicks.slice(before)
+      // Playwright's clicks are trusted. A page script's element.click() is not, and one that
+      // follows the choice must not move the boundary past hits the visitor consented to.
+      const trusted = seen.filter((click) => click.trusted)
+      choiceClicks += trusted.length
+      choiceAt = (trusted.at(-1) ?? seen.at(-1))?.at ?? choiceAt
     },
 
     consentDriverDone() {
@@ -104,6 +113,11 @@ export async function startSessionEvidence(opts: {
       if (choiceUnseen) {
         warnings.push(
           'evidence: no click was seen inside ctx.waitForConsentUpdate(), so the moment of the choice is unknown; before-consent ends where the consent driver ended, and a hit that left between the choice and that point is counted as before-consent',
+        )
+      }
+      if (choiceClicks > 1) {
+        warnings.push(
+          `evidence: the consent driver made ${choiceClicks} clicks inside ctx.waitForConsentUpdate(); before-consent ends at the last of them, so if an earlier one was the choice, a hit that left in between is counted as before-consent`,
         )
       }
       return { evidence: { dir, files, omitted, cookies }, phases: phases(), warnings }

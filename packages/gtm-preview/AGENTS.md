@@ -116,10 +116,12 @@ and with evidence on the session waits `settleMs` before each capture.
   the flow are in `end`, although nobody consented to them. Read a phase together with
   `report.consent.path`.
 - **The banner click is the click event the page receives**, reported by a listener that runs before
-  any page script, in every frame. Of the clicks during `ctx.waitForConsentUpdate()` the last one
-  counts. The call itself is not the boundary: Playwright first waits for the button to be visible,
-  still and uncovered, and a tracker can fire while the banner slides in. Such a hit is
-  `before-consent`, and so is one that reaches us in the same millisecond as the click.
+  any page script, in every frame. Of the driver's clicks during `ctx.waitForConsentUpdate()` the
+  last one counts, and more than one adds a warning to the report. A click made by a page script
+  counts only when the driver made none. The call itself is not the boundary: Playwright first
+  waits for the button to be visible, still and uncovered, and a tracker can fire while the banner
+  slides in. Such a hit is `before-consent`, and so is one that reaches us in the same millisecond
+  as the click.
 - **When no click is seen there**, because the driver clicks outside the helper or makes the choice
   another way, `before-consent` ends where the consent driver ended and the report carries a
   warning. That can count a consented hit as pre-consent, and never the other way round.
@@ -132,7 +134,8 @@ and with evidence on the session waits `settleMs` before each capture.
   that did not finish. Before the first capture it deletes the video and leaves the directory empty.
 - **A rejected environment code is retried only into an empty directory** (`code-retry.ts`). A site
   that loads GTM after consent is rejected after the first capture. The CLI then drops the cached
-  code and asks for a new run into a new directory.
+  code of each rejected container, `alsoInstrument` ones included, and asks for a new run into a
+  new directory.
 
 The bundle holds these files:
 

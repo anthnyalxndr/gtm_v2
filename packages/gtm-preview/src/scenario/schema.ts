@@ -125,6 +125,7 @@ export interface InstrumentedContainer {
   id: string
   environment: number
   authCode: string
+  codeSource: 'env' | 'cache' | 'api'
   /** Named only when the code came from the environment, for the error message. */
   authCodeEnv?: string
 }
@@ -134,7 +135,6 @@ export type RunnableScenario = Omit<LoadedScenario, 'authCode' | 'container'> & 
   container: Scenario['container'] & { environment: number }
   /** Every container to instrument, the scenario's own first. */
   containers: InstrumentedContainer[]
-  codeSource: 'env' | 'cache' | 'api'
   /** The environment's name and type in Tag Manager, when the API supplied the code. */
   environmentName?: string
   environmentType?: string
@@ -225,8 +225,8 @@ export function runnableFromEnv(scenario: LoadedScenario): RunnableScenario {
       id: spec.id,
       environment: spec.environment as number,
       authCode: scenario.authCodes![spec.id]!,
+      codeSource: 'env' as const,
       authCodeEnv: spec.authCodeEnv,
     })),
-    codeSource: 'env',
   }
 }
