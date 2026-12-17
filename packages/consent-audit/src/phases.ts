@@ -68,7 +68,7 @@ export function labelHits(hits: readonly Hit[], windows: readonly PhaseWindow[])
 
 /** A page erased the click monitor while the consent choice was being made. */
 export const MONITOR_LOST_WARNING =
-  'evidence: The page stopped the tool from seeing clicks while the consent choice was being made, for example by rewriting its document. A click may have gone unseen, so the end of before consent may be wrong. Repeat the run, or check the video for when the choice was made.'
+  'evidence: The page stopped the tool from seeing clicks while the consent choice was being made, for example by rewriting its document. A click may have gone unseen, so the moment the tool counts as the choice may be wrong. Repeat the run, or check the video for when the choice was made.'
 
 export const NO_CLICK_WARNING =
   'evidence: The tool saw no click while the consent choice was being made, so it does not know when the choice was made. It counted every hit sent before the consent step finished as before consent, which may include hits sent after the choice.'
