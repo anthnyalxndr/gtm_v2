@@ -228,6 +228,37 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect(warnings).toEqual([expect.stringMatching(/saw no click/)])
   })
 
+  it('cannot be fooled by a page that forges a click or hides the real one', async () => {
+    await evidence.capture('before-consent', page)
+    let landed = 0
+    await evidence.watchChoice(async () => {
+      // A hostile page looks for the reporting function, calls it as if a trusted click had
+      // happened, then replaces it so the real click would go unreported.
+      const found = await page.evaluate(() => {
+        const w = window as unknown as Record<string, unknown>
+        const names = Object.getOwnPropertyNames(window).filter(
+          (n) => /consent|click/i.test(n) && !n.startsWith('on'),
+        )
+        for (const name of names) {
+          if (typeof w[name] === 'function') (w[name] as (t: boolean) => void)(true)
+          w[name] = () => {}
+        }
+        return names
+      })
+      expect(found).toEqual([])
+      await tick()
+      await page.click('#cta')
+      await tick()
+      landed = Date.now()
+    })
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    const { phases, warnings } = await evidence.finish()
+    expect(warnings).toEqual([])
+    expect(phases[0]!.until).toBeLessThanOrEqual(landed)
+    expect(phases[0]!.until).toBeGreaterThan(landed - 1000)
+  })
+
   it('sees a click inside a frame, where many banners live', async () => {
     await page.setContent('<iframe srcdoc="<button>Allow</button>"></iframe>')
     await evidence.capture('before-consent', page)

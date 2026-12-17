@@ -1,4 +1,5 @@
 import { readFile, rm } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { BrowserContext, BrowserContextOptions, Page } from 'playwright'
 import { contextOptionsFor, startEvidence } from './evidence'
@@ -6,14 +7,25 @@ import type { WatchChoice } from './driver'
 import { choiceOf, choiceWarnings, omittedWarnings, phaseWindows, type Click } from './phases'
 import type { CookieSnapshot, Evidence, Phase, PhaseWindow } from './types'
 
-/** Binding the page calls for every click it receives. */
-const CLICK_BINDING = '__consentAuditClick'
-
 /**
- * Runs before any page script and in every frame. The capture phase on the window comes first,
- * so no handler of the page can act on a click or stop it before it is reported.
+ * The script that reports every click the page receives through the binding `name`. It runs
+ * before any page script and in every frame. The capture phase on the window comes first, so no
+ * handler of the page can act on a click or stop it before it is reported.
+ *
+ * The site under audit is not trusted: a page that could call the binding could report a click
+ * that never happened, or replace it so the real click goes unreported, and move the boundary.
+ * So the binding has a random name per run, and this script keeps it in a closure and deletes it
+ * from `window` before any page script can see it. `isTrusted` itself cannot be forged.
  */
-export const CLICK_LISTENER_SCRIPT = `window.addEventListener('click', (e) => window[${JSON.stringify(CLICK_BINDING)}]?.(e.isTrusted), true)`
+export function clickListenerScript(name: string): string {
+  const key = JSON.stringify(name)
+  return `(() => {
+  const report = window[${key}];
+  try { delete window[${key}]; } catch {}
+  if (typeof report !== 'function') return;
+  window.addEventListener('click', (e) => { report(e.isTrusted); }, true);
+})()`
+}
 
 export interface SessionEvidenceRecorder {
   /** For `newContext`, so every page the session opens is recorded. */
@@ -80,10 +92,11 @@ export async function startSessionEvidence(opts: {
       context = opened
       bundle.attach(opened)
       opened.on('page', (page) => pages.push(page))
-      await opened.exposeBinding(CLICK_BINDING, (_source, trusted: boolean) => {
-        clicks.push({ at: Date.now(), trusted })
+      const binding = `__consentAuditClick_${randomBytes(16).toString('hex')}`
+      await opened.exposeBinding(binding, (_source, trusted: unknown) => {
+        if (typeof trusted === 'boolean') clicks.push({ at: Date.now(), trusted })
       })
-      await opened.addInitScript(CLICK_LISTENER_SCRIPT)
+      await opened.addInitScript(clickListenerScript(binding))
     },
 
     async capture(phase, page) {

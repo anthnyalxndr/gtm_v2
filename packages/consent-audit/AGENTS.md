@@ -80,6 +80,11 @@ the same command can run into it again.
 - Clicks are seen by an init script that listens on `window` in the capture phase, in every frame,
   and reports `isTrusted` through a binding. Hits and clicks are both timed by Node's clock on
   arrival, so they compare.
+- The site under audit is not trusted. A page that could reach the binding could report a click
+  that never happened, or replace the binding so the real click went unreported, and move the
+  boundary without a warning. So the binding gets a random name per run, the init script keeps it
+  in a closure and deletes it from `window` before any page script runs, and Node ignores any
+  argument that is not a boolean. Keep it that way when changing `src/session-evidence.ts`.
 - The report warns unless exactly one trusted click was seen. The wording is PR 90's, in
   `src/phases.ts`, and the tests pin it. No click: "The tool saw no click while the consent choice
   was being made, …". More than one, or a scripted one: "The tool saw N clicks … (n ordinary, m
