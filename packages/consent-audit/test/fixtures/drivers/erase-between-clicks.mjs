@@ -1,7 +1,7 @@
 // A consent driver for a hostile page: within one wait it clicks once, the page rewrites its
-// document (which erases the click monitor's listener), and it clicks the choice. Only the first
-// click can be seen, so without the check after the wait the report would show one ordinary
-// click and no warning.
+// document (which erases the click monitor's listener), and it clicks the choice. If the monitor
+// did not notice and put its listener back, only the first click would be seen, and the report
+// would show one ordinary click and no warning.
 export default async function (page, ctx) {
   await ctx.waitForConsentUpdate(async () => {
     await page.locator('h1').click()

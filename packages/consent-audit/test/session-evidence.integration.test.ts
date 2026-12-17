@@ -353,7 +353,9 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
   })
 
   it('sees a click inside a frame, where many banners live', async () => {
-    await page.setContent('<iframe srcdoc="<button>Allow</button>"></iframe>')
+    // Not setContent: it rewrites the document with document.open(), which the monitor reports.
+    await setBody('<iframe srcdoc="<button>Allow</button>"></iframe>')
+    await page.frameLocator('iframe').getByRole('button').waitFor()
     await evidence.capture('before-consent', page)
     await evidence.watchChoice(() => page.frameLocator('iframe').getByRole('button').click())
     evidence.consentDriverDone()
@@ -469,7 +471,48 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     }, page)
     evidence.consentDriverDone()
     await evidence.capture('after-consent', page)
-    // Only the first click was seen: alone it would pass for the choice, with no warning.
+    // The monitor put its listener back at once, so both clicks were seen, and the reader is told
+    // the page interfered. Without that, the first click alone would pass for the choice.
+    expect((await evidence.finish()).warnings).toEqual([
+      MONITOR_LOST_WARNING,
+      expect.stringMatching(/2 clicks.*\(2 ordinary, 0 made by a script\)/),
+    ])
+  })
+
+  it('warns when the page erases the monitor and then navigates to a fresh one', async () => {
+    // The new document's monitor is live when the wait ends, so only the report of the loss,
+    // sent when it happened, can tell.
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click('#cta')
+      await rewrite()
+      await page.click('#cta')
+      await page.goto(site.baseUrl + '/page2.html')
+    }, page)
+    expect(await evidence.monitorLive(page)).toBe(true)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toContain(MONITOR_LOST_WARNING)
+  })
+
+  it('warns when the page erases the monitor in a frame, though the main frame is fine', async () => {
+    await setBody('<iframe srcdoc="<button>Allow</button>"></iframe>')
+    const frame = page.frameLocator('iframe')
+    await frame.getByRole('button').waitFor()
+    const child = page.frames()[1]!
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await child.evaluate(() => {
+        document.open()
+        document.write('<button>Allow</button>')
+        document.close()
+      })
+      await frame.getByRole('button').click()
+    }, page)
+    expect(await evidence.monitorLive(page)).toBe(true)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    // The frame's monitor put its listener back at once, so the click was still seen.
     expect((await evidence.finish()).warnings).toEqual([MONITOR_LOST_WARNING])
   })
 
@@ -491,7 +534,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     const late = await browser.newContext()
     const target = await late.newPage()
     await target.goto(site.baseUrl + '/')
-    const monitor = await startMonitor(await late.newCDPSession(target), () => {})
+    const monitor = await startMonitor(await late.newCDPSession(target), { click() {}, lost() {} })
     expect(await monitor.live()).toBe(false)
     // The next document gets it before any of its scripts.
     await target.goto(site.baseUrl + '/page2.html')

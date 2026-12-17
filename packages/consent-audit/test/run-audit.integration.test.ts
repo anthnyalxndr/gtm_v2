@@ -211,8 +211,11 @@ describe.skipIf(!enabled)('runAudit with no container (needs Chromium)', () => {
       fixture('fixtures/drivers/erase-between-clicks.mjs'),
     )
     expect(report).not.toHaveProperty('failed')
-    // The first click alone was seen, which would otherwise pass for the choice with no warning.
-    expect(report.warnings).toEqual([MONITOR_LOST_WARNING])
+    // The page interfered, so the reader is told; the healed monitor still saw both clicks.
+    expect(report.warnings).toEqual([
+      MONITOR_LOST_WARNING,
+      expect.stringMatching(/2 clicks.*\(2 ordinary, 0 made by a script\)/),
+    ])
     expect(report.phases.map((w) => w.phase)).toEqual(['before-consent', 'after-consent', 'end'])
   }, 60_000)
 

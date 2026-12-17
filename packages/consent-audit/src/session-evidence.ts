@@ -38,6 +38,10 @@ const MARKER = '__consentAuditMonitor'
  *   it, without a new document, so the script does not run again and its globals survive. The
  *   probe dispatches an event of a type only this script knows to the same listener, and reports
  *   whether it answered. The probe is not a click, so the page sees nothing and nothing is counted.
+ * - `healed`: a MutationObserver on the document sees `document.open()` remove its children and
+ *   probes at once. If the listener is gone, it puts it back, marks the monitor healed and reports
+ *   `lost`, so a page cannot erase it, hide a click, and navigate to a fresh monitor unnoticed.
+ *   Healed is not whole: a listener the page added in the same task now comes first.
  */
 export function clickMonitorScript(
   probe = `consent-audit-probe-${randomBytes(8).toString('hex')}`,
@@ -47,28 +51,42 @@ export function clickMonitorScript(
   if (globalThis[${marker}]) return;
   const probe = ${JSON.stringify(probe)};
   const early = document.readyState === 'loading' && document.scripts.length === 0;
+  const report = (payload) => globalThis[${JSON.stringify(BINDING)}](payload);
   let heard = false;
   const onEvent = (e) => {
     if (e.type === probe) { heard = true; return; }
-    globalThis[${JSON.stringify(BINDING)}](e.isTrusted ? 'trusted' : 'scripted');
+    report(e.isTrusted ? 'trusted' : 'scripted');
   };
-  window.addEventListener('click', onEvent, true);
-  window.addEventListener(probe, onEvent, true);
-  globalThis[${marker}] = {
+  const install = () => {
+    window.addEventListener('click', onEvent, true);
+    window.addEventListener(probe, onEvent, true);
+  };
+  const monitor = {
     early,
+    healed: false,
     listening() {
       heard = false;
       window.dispatchEvent(new Event(probe));
       return heard;
     },
   };
+  install();
+  globalThis[${marker}] = monitor;
+  // document.open() removes the document's children, which an observer sees in the microtask
+  // after it, before another click can arrive. The observer is not a listener, so it survives.
+  new MutationObserver(() => {
+    if (monitor.listening()) return;
+    install();
+    monitor.healed = true;
+    report('lost');
+  }).observe(document, { childList: true });
 })()`
 }
 
 /** What `live()` asks the monitor world of the main frame. */
 const LIVE_CHECK = `(() => {
   const m = globalThis[${JSON.stringify(MARKER)}];
-  return !!m && m.early === true && m.listening() === true &&
+  return !!m && m.early === true && m.healed === false && m.listening() === true &&
     typeof globalThis[${JSON.stringify(BINDING)}] === 'function';
 })()`
 
@@ -156,7 +174,12 @@ export async function startSessionEvidence(opts: {
   }
 
   const monitors = new Map<Page, Promise<Monitor | undefined>>()
-  const onClick = (trusted: boolean) => clicks.push({ at: Date.now(), trusted })
+  // A frame's monitor reported that the page erased its listener (it reinstalled it at once).
+  let losses = 0
+  const onClick: MonitorEvents = {
+    click: (trusted) => clicks.push({ at: Date.now(), trusted }),
+    lost: () => void losses++,
+  }
   // Targets that have a monitor of their own, so a frame is never watched twice.
   const targets = new Set<string>()
   /**
@@ -229,7 +252,11 @@ export async function startSessionEvidence(opts: {
         await wait()
       } finally {
         waits.push(clicks.slice(before))
+        // A loss in any frame up to now counts: the listener was back at once, but a listener of
+        // the page added in the same task as document.open() comes before it and can stop a click.
+        // The check of the main frame also asks CDP, after the reports sent before it.
         if (page && !(await stillLive(page))) monitorLost = true
+        if (losses > 0) monitorLost = true
       }
     },
 
@@ -286,10 +313,14 @@ interface Monitor {
  * Install the click monitor through a CDP session of one target: a binding that only the
  * monitor's world can call, and the script, for every new document and the current one.
  */
-export async function startMonitor(
-  session: CDPSession,
-  onClick: (trusted: boolean) => void,
-): Promise<Monitor> {
+/** What a monitor reports, from any frame it runs in. */
+export interface MonitorEvents {
+  click(trusted: boolean): void
+  /** The page erased the monitor's listener in a frame. It was put back in the same microtask. */
+  lost(): void
+}
+
+export async function startMonitor(session: CDPSession, events: MonitorEvents): Promise<Monitor> {
   // The newest context of the monitor's world in each frame, to ask it whether it runs.
   const worlds = new Map<string, number>()
   session.on('Runtime.executionContextCreated', ({ context }) => {
@@ -297,9 +328,9 @@ export async function startMonitor(
     if (context.name === MONITOR_WORLD && frameId) worlds.set(frameId, context.id)
   })
   session.on('Runtime.bindingCalled', ({ name, payload }) => {
-    if (name === BINDING && (payload === 'trusted' || payload === 'scripted')) {
-      onClick(payload === 'trusted')
-    }
+    if (name !== BINDING) return
+    if (payload === 'trusted' || payload === 'scripted') events.click(payload === 'trusted')
+    else if (payload === 'lost') events.lost()
   })
   // Sent together, not one after another: the setup races gtm-preview's first navigation, and
   // CDP runs a session's commands in order anyway. Without the Page domain enabled, the script

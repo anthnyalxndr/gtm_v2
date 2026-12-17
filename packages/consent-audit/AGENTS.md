@@ -127,6 +127,13 @@ phases captured before that."
   (`early`), and `live()` requires that and dispatches a probe: an event of a type only the monitor
   knows, with a random name per target, sent from the monitor world to the same listener. The page
   sees no click and nothing is counted.
+- The monitor also watches its document with a `MutationObserver`, which `document.open()` does
+  not erase. When the document's children are removed, it probes in the same microtask, before
+  another click can arrive. If the listener is gone, it puts it back, marks itself healed (which
+  `live()` refuses), and reports the loss to Node. This runs in every frame that has a monitor,
+  so a page cannot erase the monitor in a frame, or erase it and navigate to a fresh one before
+  the wait ends, without the report knowing. A healed monitor still sees clicks, but a listener
+  the page added in the same task as `document.open()` comes before it and could stop one.
 - The monitor is set up when the context opens a page, while gtm-preview already navigates it,
   because gtm-preview has no hook between `newPage` and the first `goto`. Its CDP commands are
   sent together, and gtm-preview makes several calls of its own before navigating, so the setup
@@ -137,11 +144,13 @@ phases captured before that."
   page's own scripts, … Repeat the run." Paths none and gpc click nothing that times a choice, so
   they skip the check. A gtm-preview hook awaited between `newPage` and `goto` would remove the
   race; none is needed for correctness, since a lost race ends the run.
-- After each `waitForConsentUpdate`, the recorder asks `live()` again, once more after the next
-  document has started if the choice reloaded the page. If the page erased the monitor during the
-  wait, a later click may have gone unseen, and the report warns: "The page stopped the tool from
-  seeing clicks while the consent choice was being made, …". Without that check a driver that
-  clicks twice in one wait with the erase between would show one ordinary click and no warning.
+- After each `waitForConsentUpdate`, the recorder asks `live()` about the main frame again, once
+  more after the next document has started if the choice reloaded the page. If that fails, or any
+  frame reported a loss before the wait ended, the report warns: "The page stopped the tool from
+  seeing clicks while the consent choice was being made, …". A loss counts whenever it happened
+  before the end of the last wait, so a frame that rewrites itself while loading (some ads do)
+  also gives the warning. Without these checks, a driver that clicks twice in one wait with an
+  erase between would show one ordinary click and no warning.
 - Known limit: gtm-preview's own debug-record binding still goes through the main-world
   controller. A hostile page could push a fake `CONSENT_STATE` update and make
   `waitForConsentUpdate` resolve early, before the real update, so the consent driver and the
