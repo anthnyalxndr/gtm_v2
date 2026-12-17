@@ -5,7 +5,10 @@
     <title>Fixture page two</title>
     <script>
       window.dataLayer = window.dataLayer || []
-      window.dataLayer.push({ event: 'page2_ready' })
+      window.dataLayer.push({
+        event: 'page2_ready',
+        global_privacy_control: navigator.globalPrivacyControl === true,
+      })
     </script>
     <script>
       ;(function (w, d, s, l, i) {

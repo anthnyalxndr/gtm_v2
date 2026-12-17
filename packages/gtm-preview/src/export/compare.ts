@@ -94,7 +94,7 @@ export interface CompareOptions {
    * Their entries are compared in order instead of by key.
    */
   alignKeyless?: string[]
-  /** Paths to skip entirely. */
+  /** Paths to skip entirely, whether both sides have them or only one. */
   ignore?: string[]
   /** Compare values, not just shape. Off by default: shape first, then values. */
   compareValues?: boolean
@@ -111,15 +111,19 @@ export function compareExports(
   const ignore = new Set(options.ignore ?? [])
   const keyless = new Set(options.alignKeyless ?? [])
 
+  // A path only one side has never reaches walk, so the ignore list is applied here too.
+  const report = (d: Difference): void => {
+    if (!ignore.has(generalise(d.path))) out.push(d)
+  }
+
   const walk = (a: unknown, b: unknown, path: string, key?: string): void => {
     if (ignore.has(generalise(path))) return
     if (typeOf(a) !== typeOf(b)) {
-      out.push({ path, kind: 'type', native: typeOf(a), ours: typeOf(b) })
+      report({ path, kind: 'type', native: typeOf(a), ours: typeOf(b) })
       return
     }
     if (Array.isArray(a) && Array.isArray(b)) {
-      if (a.length !== b.length)
-        out.push({ path, kind: 'length', native: a.length, ours: b.length })
+      if (a.length !== b.length) report({ path, kind: 'length', native: a.length, ours: b.length })
       const keyFn = options.alignBy?.[generalise(path)]
       if (keyFn) {
         const index = (arr: unknown[]) => {
@@ -133,11 +137,11 @@ export function compareExports(
         const left = index(a)
         const right = index(b)
         for (const [k, v] of left) {
-          if (!right.has(k)) out.push({ path: `${path}[${k}]`, kind: 'missing', native: k })
+          if (!right.has(k)) report({ path: `${path}[${k}]`, kind: 'missing', native: k })
           else walk(v, right.get(k), `${path}[${k}]`)
         }
         for (const k of right.keys()) {
-          if (!left.has(k)) out.push({ path: `${path}[${k}]`, kind: 'extra', ours: k })
+          if (!left.has(k)) report({ path: `${path}[${k}]`, kind: 'extra', ours: k })
         }
         return
       }
@@ -149,17 +153,17 @@ export function compareExports(
         const av = Object.values(a)
         const bv = Object.values(b)
         if (av.length !== bv.length)
-          out.push({ path, kind: 'length', native: av.length, ours: bv.length })
+          report({ path, kind: 'length', native: av.length, ours: bv.length })
         for (let i = 0; i < Math.min(av.length, bv.length); i += 1)
           walk(av[i], bv[i], `${path}[${i}]`)
         return
       }
       for (const k of Object.keys(a)) {
-        if (!(k in b)) out.push({ path: `${path}.${k}`, kind: 'missing', native: typeOf(a[k]) })
+        if (!(k in b)) report({ path: `${path}.${k}`, kind: 'missing', native: typeOf(a[k]) })
         else walk(a[k], b[k], `${path}.${k}`, k)
       }
       for (const k of Object.keys(b)) {
-        if (!(k in a)) out.push({ path: `${path}.${k}`, kind: 'extra', ours: typeOf(b[k]) })
+        if (!(k in a)) report({ path: `${path}.${k}`, kind: 'extra', ours: typeOf(b[k]) })
       }
       return
     }
@@ -169,7 +173,7 @@ export function compareExports(
     if (hitParam && VOLATILE_HIT_PARAMS.has(hitParam[1]!)) return
     const na = typeof a === 'string' ? normaliseUrl(a) : a
     const nb = typeof b === 'string' ? normaliseUrl(b) : b
-    if (na !== nb) out.push({ path, kind: 'value', native: a, ours: b })
+    if (na !== nb) report({ path, kind: 'value', native: a, ours: b })
   }
 
   walk(native, ours, '$')

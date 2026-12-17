@@ -166,6 +166,163 @@ describe.skipIf(!enabled)('recording a session to a driver (needs GTM_AUTH_WNX8F
   }, 120_000)
 })
 
+describe.skipIf(!enabled)('consent paths on a Cookiebot banner (needs GTM_AUTH_WNX8FFXW)', () => {
+  const accept = '../scenarios/flows/consent/cookiebot-accept.mjs'
+  const decline = '../scenarios/flows/consent/cookiebot-decline.mjs'
+  let site: FixtureSite
+  beforeAll(async () => {
+    site = await startFixtureSite(CONTAINER)
+  })
+  afterAll(() => site.close())
+
+  type Raw = Awaited<ReturnType<typeof runSession>>
+  const runnable = (scenario: Record<string, unknown>) =>
+    runnableFromEnv(
+      resolveScenario(
+        parseScenario({
+          name: 'consent',
+          startUrl: site.baseUrl + '/cookiebot.html',
+          container: { id: CONTAINER, environment: 2, authCodeEnv: AUTH_ENV },
+          settleMs: 500,
+          ...scenario,
+        }),
+        process.env,
+        new URL('.', import.meta.url).pathname,
+      ),
+    )
+  const ctaSteps = [
+    { kind: 'click', selector: '#cta' },
+    { kind: 'waitForEvent', event: 'cta_click' },
+  ]
+  const reportOf = (raw: Raw) =>
+    buildReport(raw, {
+      scenario: { name: 'consent', startUrl: site.baseUrl + '/cookiebot.html' },
+      container: { id: CONTAINER, environment: 2 },
+      hitPolicy: 'dry',
+    })
+  /** Where GTM recorded the consent updates and where the flow's first event started. */
+  const order = (raw: Raw) => ({
+    updates: raw.records.flatMap((r, i) =>
+      r.messageType === 'CONSENT_STATE' && r.command === 'update' ? [i] : [],
+    ),
+    flow: raw.records.findIndex(
+      (r) => r.messageType === 'EVENT_STARTED' && r.key?.eventName === 'cta_click',
+    ),
+  })
+  /** What each page read from navigator.globalPrivacyControl in its first script. */
+  const gpcSeenByPages = (raw: Raw) =>
+    raw.dataLayer.flatMap((p) => {
+      const v = p.value as Record<string, unknown>
+      return 'global_privacy_control' in v ? [v.global_privacy_control] : []
+    })
+
+  it('accepts before the steps run, so the first flow event sees consent granted', async () => {
+    const raw = await runSession(
+      runnable({ consent: { path: 'accept', driver: accept }, steps: ctaSteps }),
+    )
+    expect(raw.errors).toEqual([])
+    const { updates, flow } = order(raw)
+    expect(updates).toHaveLength(1)
+    expect(flow).toBeGreaterThan(updates[0]!)
+
+    const report = reportOf(raw)
+    expect(report.consent).toEqual({ path: 'accept', driver: accept, gpc: false })
+    const consentAt = (name: string) => report.events.find((e) => e.eventName === name)?.consent
+    expect(consentAt('gtm.js')).toMatchObject({ ad_storage: false, analytics_storage: false })
+    expect(consentAt('cta_click')).toMatchObject({ ad_storage: true, analytics_storage: true })
+  }, 60_000)
+
+  it('waits for the update the click causes when the page pushed one while loading', async () => {
+    const raw = await runSession(
+      runnable({
+        startUrl: site.baseUrl + '/cookiebot.html?update-on-load',
+        consent: { path: 'accept', driver: accept },
+        steps: ctaSteps,
+      }),
+    )
+    const { updates, flow } = order(raw)
+    expect(updates).toHaveLength(2)
+    expect(flow).toBeGreaterThan(updates[1]!)
+    expect(reportOf(raw).events.find((e) => e.eventName === 'cta_click')?.consent).toMatchObject({
+      ad_storage: true,
+      analytics_storage: true,
+    })
+  }, 60_000)
+
+  it('declines before a separately recorded flow driver runs', async () => {
+    const raw = await runSession(
+      runnable({
+        consent: { path: 'decline', driver: decline },
+        driver: './fixtures/drivers/cta.mjs',
+      }),
+    )
+    expect(raw.errors).toEqual([])
+    const { updates, flow } = order(raw)
+    expect(updates).toHaveLength(1)
+    expect(flow).toBeGreaterThan(updates[0]!)
+    const report = reportOf(raw)
+    expect(report.consent).toEqual({ path: 'decline', driver: decline, gpc: false })
+    expect(report.events.find((e) => e.eventName === 'cta_click')?.consent).toMatchObject({
+      ad_storage: false,
+      analytics_storage: false,
+    })
+  }, 60_000)
+
+  it('sends Global Privacy Control on every request and to every page, clicking nothing', async () => {
+    const before = site.requests.length
+    const raw = await runSession(
+      runnable({
+        consent: { path: 'gpc' },
+        steps: [
+          ...ctaSteps,
+          { kind: 'click', selector: '#next' },
+          { kind: 'waitForEvent', event: 'page2_ready' },
+        ],
+      }),
+    )
+    expect(raw.errors).toEqual([])
+    const seen = site.requests.slice(before)
+    // The document, an image, a script's fetch, and a second document after a navigation.
+    const count = (path: string) => seen.filter((r) => r.path === path).length
+    expect(count('/cookiebot.html')).toBe(1)
+    expect(count('/pixel.png')).toBe(1)
+    expect(count('/page2.html')).toBe(2)
+    expect(seen.filter((r) => r.headers['sec-gpc'] !== '1')).toEqual([])
+    expect(gpcSeenByPages(raw)).toEqual([true, true])
+    expect(order(raw).updates).toEqual([])
+    expect(reportOf(raw).consent).toEqual({ path: 'gpc', gpc: true })
+  }, 60_000)
+
+  it('sends no signal and clicks nothing when the scenario names no consent path', async () => {
+    const before = site.requests.length
+    const raw = await runSession(runnable({ steps: ctaSteps }))
+    expect(site.requests.slice(before).filter((r) => 'sec-gpc' in r.headers)).toEqual([])
+    expect(gpcSeenByPages(raw)).toEqual([false])
+    expect(order(raw).updates).toEqual([])
+    expect(reportOf(raw).consent).toEqual({ path: 'none', gpc: false })
+  }, 60_000)
+
+  it('produces no session when the consent driver fails', async () => {
+    const driver = './fixtures/drivers/throws.mjs'
+    await expect(
+      runSession(runnable({ consent: { path: 'accept', driver }, steps: ctaSteps })),
+    ).rejects.toThrow(/throws\.mjs: boom from the driver/)
+  }, 60_000)
+
+  it('leaves the banner click out of a flow recorded under a consent path', async () => {
+    const { mkdtemp, readFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const recordTo = join(await mkdtemp(join(tmpdir(), 'gtm-preview-rec-')), 'codegen.js')
+    await runSession(runnable({ consent: { path: 'accept', driver: accept }, steps: ctaSteps }), {
+      recordTo,
+    })
+    const source = await readFile(recordTo, 'utf8')
+    expect(source).toContain("getByRole('button', { name: 'Call to action' }).click()")
+    expect(source).not.toMatch(/Allow all|Cybot/)
+  }, 60_000)
+})
+
 describe.skipIf(!enabled)(
   'a page carrying a second GTM container (needs GTM_AUTH_WNX8FFXW)',
   () => {

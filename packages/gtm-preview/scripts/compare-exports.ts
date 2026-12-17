@@ -15,6 +15,8 @@ const read = (p: string): unknown => JSON.parse(readFileSync(p, 'utf8'))
 const diffs = compareExports(read(nativePath), read(oursPath), {
   alignBy: EXPORT_ALIGNMENT,
   alignKeyless: EXPORT_KEYLESS_MAPS,
+  // Ours by design: the consent path, which a native export has no field for.
+  ignore: ['$.gtmPreview'],
   compareValues: flags.includes('--values'),
 })
 console.log(

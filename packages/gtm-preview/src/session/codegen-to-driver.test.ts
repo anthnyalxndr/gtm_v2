@@ -43,3 +43,33 @@ export default async function (page, ctx) {
     )
   })
 })
+
+describe('driverFromCodegen when the recorder started on an open page', () => {
+  // Captured 2026-12-16 from a recording made under a consent path: the recorder is turned on
+  // after the banner click, so it opens no page of its own and writes no newPage line.
+  const midSession = (context: string) => `const { chromium } = require('playwright');
+
+(async () => {
+  const browser = await chromium.launch({
+    headless: false
+  });
+  ${context}
+  await page.getByRole('button', { name: 'Call to action' }).click();
+  await page.close();
+
+  // ---------------------
+  await context.close();
+  await browser.close();
+})();`
+
+  it.each([
+    ['plain', 'const context = await browser.newContext();'],
+    ['with options', "const context = await browser.newContext({\n    locale: 'en-GB'\n  });"],
+  ])('keeps only the page actions, context %s', (_name, context) => {
+    const driver = driverFromCodegen(midSession(context))
+    const body = driver.slice(driver.indexOf('export default'))
+    expect(body).toBe(
+      "export default async function (page, ctx) {\n  await page.getByRole('button', { name: 'Call to action' }).click();\n}\n",
+    )
+  })
+})

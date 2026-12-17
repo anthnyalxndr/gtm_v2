@@ -1,5 +1,8 @@
 # Spike: automate the cookie banner so a session reflects a consenting visitor (2026-09-19)
 
+The question this spike left open was settled by ADR 0004
+(`docs/decisions/0004-consent-paths.md`): recorded banner clicks, and no injected consent.
+
 `autoconsent-optin.ts` loads a site with the container's debug build, injects DuckDuckGo's
 autoconsent content script after navigation commits, answers its `init` message with
 `autoAction: "optIn"` and the full rule set, and prints GTM's `CONSENT_STATE` records and the
