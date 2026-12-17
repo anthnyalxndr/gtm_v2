@@ -1,13 +1,7 @@
 import type { RawDataLayerPush, RawRecord } from '../session/debug-queue'
 import type { HitPolicy } from '../scenario/schema'
 import { HIT_EXPLAINING_TAG_TYPES, findMismatches } from './mismatches'
-import {
-  NO_CONSENT_PATH,
-  type EventReport,
-  type Hit,
-  type SessionConsent,
-  type SessionReport,
-} from './types'
+import type { EventReport, Hit, HookName, SessionReport } from './types'
 
 export interface RawSession {
   records: RawRecord[]
@@ -15,8 +9,8 @@ export interface RawSession {
   dataLayer: RawDataLayerPush[]
   errors: string[]
   debugBuildLoaded: boolean
-  /** The consent path that ran. Absent from sessions saved before scenarios could name one. */
-  consent?: SessionConsent
+  /** The hook that failed and ended the run early. Absent when the run finished. */
+  failedHook?: HookName
 }
 
 export interface ReportMeta {
@@ -267,7 +261,6 @@ export function buildReport(raw: RawSession, meta: ReportMeta): SessionReport {
     version: 1,
     generatedAt: (meta.generatedAt ?? new Date()).toISOString(),
     scenario: meta.scenario,
-    consent: raw.consent ?? NO_CONSENT_PATH,
     container: {
       ...meta.container,
       product,
@@ -289,6 +282,7 @@ export function buildReport(raw: RawSession, meta: ReportMeta): SessionReport {
       value: p.value,
     })),
     errors: raw.errors,
+    ...(raw.failedHook ? { failedHook: raw.failedHook } : {}),
     summary: {
       events: gtmEvents.length,
       tagsExecuted: allTags.filter((t) => t.decision === 'execute').length,

@@ -76,10 +76,10 @@ Environment authorization codes come from the Tag Manager API (`environments.lis
 scope only and cached owner-only under `~/.config/gtm-preview/`. The client's OAuth token in
 `~/.config/gtm-apply/` is shared with gtm-apply. Every container has Live (env 1) and Latest
 (env 2); a scenario names one. A 403 from the container with a cached code means the
-environment was reauthorized: the CLI refetches once and retries. Codes do not expire and
-unlock the unpublished container with full instrumentation, so they are secrets and never
-appear in logs, reports, or the repo. Google tags (`G-`, `GT-`) serve their debug build to
-anyone.
+environment was reauthorized: the CLI drops the cached code of every container that was refused,
+fetches every code that comes from the API again, and retries once. Codes do not expire and unlock the unpublished container with full
+instrumentation, so they are secrets and never appear in logs, reports, or the repo. Google tags
+(`G-`, `GT-`) serve their debug build to anyone.
 
 Two reasons this replaced the earlier plan to predict firing from the API (ADR 0002):
 prediction was an inference and this is GTM's verdict, and the dependency is a versioned
@@ -94,44 +94,69 @@ tag cards with parameters, firing triggers with evaluated filters, and variables
 The shape is pinned by `src/export/fixtures/tag-assistant-export-shape.json`, a key-and-type
 signature taken from a real export (no data). Display names and thumbnails for templates come
 from `src/export/templates.ts`; unknown template ids fall back to the id. The authorization
-code is left out of the file unless `--include-auth` is passed on `run`. The root key
-`gtmPreview` is ours and not Tag Assistant's: it states the session's consent path.
+code is left out of the file unless `--include-auth` is passed on `run`.
 
-## Evidence bundles
+## Library entry and run hooks
 
-`src/evidence` writes a directory a third party can check: dated screenshots, a video, the
-cookie inventory, and a manifest that hashes them. It stands alone; the session runner does not
-call it yet (issue 86). Call order matters:
+Another package in this workspace can run a session itself. It depends on this one with
+`workspace:^` and imports `@anthnyalxndr/gtm-preview/lib` (`src/lib.ts`). That entry exports:
 
-1. `startEvidence({ dir, label, browser })` creates the directory and refuses one that holds files.
-2. `browser.newContext(contextOptionsFor(dir))` records a `.webm` per page into it.
-3. `snapshot(page, label)` writes a full-page PNG. `cookies(context, pageUrl, label)` writes
-   `<timestamp>-<label>.cookies.json`. Both return the file name.
-4. Close the context, then call `finish()`. It throws while a context it captured from is open.
-   After `browser.close()` or a crash Playwright reports everything closed while ffmpeg is still
-   writing the video, so `finish()` waits up to 30 seconds until each `.webm` is exactly as long
-   as its own header declares (`video.ts`).
+- `runSession`, `RunOptions`, `ContainerLoadError` and `HookError`
+- the scenario schema, `loadScenario`, and `runnableFromEnv`, which readies a scenario whose
+  codes come from environment variables
+- `buildReport`, which turns what `runSession` returns into a `SessionReport`
+- the `Driver` and `DriverContext` types, and every report type and zod schema
 
-- **File names** start with the UTC time in ISO 8601 basic format (`20261216T194800.000Z`),
-  because Windows does not allow the colons of the extended format.
-- **Cookie values never reach disk.** The page URL is stored without its query and fragment,
-  since Google's `_gl` parameter carries cookie values. `expires` is an ISO timestamp, or null
-  for a session cookie.
-- **Party** compares the cookie's domain with the page's registrable domain. Chromium supplies
-  that domain: `registrable-domain.ts` finds the shortest parent domain that accepts a cookie, in
-  a throwaway context whose requests are all answered locally.
-- **`manifest.json`** lists every file except itself. `createdAt` is when the bundle was started.
+The import resolves to `dist/`, so run `pnpm build` after a change here before using it from a
+sibling. Resolving codes through the Tag Manager API is still private to the CLI (`prepare` in
+`src/cli/prepare.ts`).
+
+`RunOptions` takes these hooks, all optional, in the order they apply:
+
+| Hook             | When                                                                             |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `contextOptions` | Passed to `browser.newContext`, for example `extraHTTPHeaders` or `recordVideo`  |
+| `initScripts`    | Script sources added to the context before its first page; failures go unseen    |
+| `onContext`      | `(context)`, after the context opens and before its first page                   |
+| `afterLoad`      | `(page, ctx)`, after the start URL loads and before the steps or the flow driver |
+| `beforeClose`    | `(page)`, after the steps or driver and `settleMs`, before the context closes    |
+
+- **A hook that throws ends the run.** `runSession` then resolves with what it had captured.
+  `failedHook` names the hook, on the session and on the report built from it, and the first
+  entry in `errors` is its message. Check `failedHook`, not the text: `errors` also holds
+  ordinary warnings. `contextOptions` the browser refuses count as a failed hook. An init script
+  that throws or does not parse is not reported, and the run goes on as if it had worked.
+- **A container rejected during a hook, a step or the driver wins.** When one of those fails
+  after a container was refused, `runSession` rejects with `ContainerLoadError`, so the CLI can
+  refetch the code. A rejected container, a failed step and a failed driver all make
+  `runSession` reject, and `beforeClose` does not run after any of them.
+- **`runSession` closes the context before it resolves**, so a video or HAR file requested in
+  `contextOptions` is complete by then.
+- **A HAR file can hold an authorization code.** The debug build that Google returns for
+  `gtm.js` contains the environment's code. `runSession` removes codes only from what it returns.
+  With `recordHar` and the default content setting, the code is in that entry's response body.
+  With `content: 'attach'` it is in a file written beside the HAR. Record with
+  `recordHar: { path, content: 'omit' }` before a HAR goes anywhere a code must not.
+- **`ctx.waitForRecord(predicate, action, timeoutMs?)`** starts `action` and resolves with the
+  first debug record captured after it began that `predicate` accepts. A record the page pushed
+  while loading does not count. Flow drivers get it too, beside `ctx.waitForEvent`. It compares
+  the page's clock with Node's, so it needs the real clock. With a page clock set in the past,
+  for example by `context.clock.setFixedTime`, it ignores every record and times out.
+
+Hooks stay generic. This package records what GTM and the browser did, and a judgement about what
+a site should have done belongs in the package that calls it.
 
 ## Tech stack
 
 - TypeScript (strict), Node 22, pnpm workspace (`workspace:^` on `@anthnyalxndr/gtm-client`)
 - `playwright` (library, not `@playwright/test`) drives Chromium. `pnpm browsers` downloads it.
   No unit test needs it. The run-session integration test is skipped unless its auth
-  environment variable is set, and the evidence one is skipped when Chromium is not installed,
-  as in CI.
+  environment variable is set, and the hooks one is skipped when Chromium is not installed, as
+  in CI.
 - `zod` validates scenario files and Tag Manager API responses at the boundary
 - Vitest for unit tests. tsx runs the CLI in dev, tsup bundles it.
-- No HTTP server. The entry point is a CLI (`src/index.ts`, bin name `gtm-preview`).
+- No HTTP server. The entry points are a CLI (`src/index.ts`, bin name `gtm-preview`) and a
+  library (`src/lib.ts`).
 
 ## Commands
 
@@ -160,13 +185,6 @@ typechecks, lints and tests every package including this one.
   container and environment, and either JSON steps or a `driver` module (default export
   `async (page, ctx) => {}`, usually pasted from the Playwright recorder). Drivers are executed
   code. Scenario files live under `scenarios/`.
-- **A scenario names its consent path, and the report repeats it.** `consent.path` is `none`
-  (default), `accept`, `decline` or `gpc`. `accept` and `decline` run a consent driver that
-  clicks the site's banner, after the start URL loads and before the steps or flow driver.
-  `gpc` sends `Sec-GPC: 1` on every request and sets `navigator.globalPrivacyControl`, and clicks
-  nothing. We never push a Consent Mode update ourselves, so a grant in a report came from the
-  page (ADR 0004). The reusable banner drivers are in `scenarios/flows/consent/`, and the signals
-  are in `src/session/consent.ts`.
 - **Records stream to Node as they happen.** The init script calls an exposed binding for
   every debug record and dataLayer push, so nothing is lost on navigation. The in-page arrays
   exist only for `waitForFunction` polling within one page.
@@ -211,12 +229,8 @@ timestamp>` and `__TAG_ASSISTANT=<token>` and talking to the page through `windo
   build does mark the hits it sends, and since we load that build too, most GA4 hits already
   carry `_dbg=1` in every mode. That is why `live` strips it and `debug` sets it rather than
   assuming either.
-- Consent Mode changes which tags fire. A scenario with consent path `none` tests the page's
-  default. Each event's `consent` in the report holds the state GTM saw at that event.
-- A banner may store the choice before it updates consent, so the `CONSENT_STATE` update can
-  arrive after the click returns. A page may also push an update while loading. A consent driver
-  makes its click inside `ctx.waitForConsentUpdate(() => button.click())`, which waits for the
-  update that comes after the click.
+- Consent Mode changes which tags fire. A scenario that sets no consent state tests the
+  container's default, and the report should name which default applied.
 - Server-side tagging containers add a hop: the browser hit goes to the tagging server, which
   fans out. Browser network capture sees only the first hop. Treat server containers as out of
   scope until the web container path is solid.
@@ -244,7 +258,7 @@ For any non-trivial change, follow this loop (skills are Claude Code superpowers
 5. **Self-review** before claiming done — `superpowers:verification-before-completion` (run the actual commands).
 6. **Request review** — `superpowers:requesting-code-review` and/or `/code-review`.
 7. **Commit & PR** — `commit-commands:commit-push-pr` (Conventional Commits).
-8. **Record decisions** worth keeping. Decisions about this package's internals go in `docs/decisions/` (ADRs 0001 to 0004 are there); decisions that touch the workspace go in the root `docs/decisions/`.
+8. **Record decisions** worth keeping. Decisions about this package's internals go in `docs/decisions/` (ADRs 0001 to 0003 are there); decisions that touch the workspace go in the root `docs/decisions/`.
 
 ## Tooling (skills / plugins to reach for)
 

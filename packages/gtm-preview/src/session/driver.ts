@@ -1,7 +1,9 @@
 import { access } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
-import { waitForConsentUpdate, waitForGtmEvent } from './steps'
+import type { RawRecord } from './debug-queue'
+import { waitForRecord, type RecordStream } from './record-stream'
+import { waitForGtmEvent } from './steps'
 
 /** What a driver receives besides the page. */
 export interface DriverContext {
@@ -11,15 +13,17 @@ export interface DriverContext {
    */
   waitForEvent: (event: string, opts?: { timeoutMs?: number; count?: number }) => Promise<void>
   /**
-   * Make the banner click and resolve once GTM has recorded the Consent Mode update it causes.
-   * A banner may store the choice before it updates consent, and the flow would otherwise start
-   * under the old state. Wait for the button to be visible first: an update the page pushes
-   * while loading is told apart by coming before this call.
+   * Start `action` and resolve with the first debug record captured after it began for which
+   * `predicate` returns true. Records the page pushed earlier never count. Rejects when no such
+   * record has come, or the action has not finished, within `timeoutMs` (default 10 seconds).
+   * Needs the page's real clock: a record's time comes from the page and is compared with Node's,
+   * so a page clock set in the past (`context.clock.setFixedTime`) makes every record too early.
    */
-  waitForConsentUpdate: (
-    click: () => Promise<unknown>,
-    opts?: { timeoutMs?: number },
-  ) => Promise<void>
+  waitForRecord: (
+    predicate: (record: RawRecord) => boolean,
+    action: () => unknown,
+    timeoutMs?: number,
+  ) => Promise<RawRecord>
   log: (line: string) => void
 }
 
@@ -64,12 +68,16 @@ export async function loadDriver(driverPath: string): Promise<Driver> {
   return mod.default as Driver
 }
 
-export function driverContext(page: Page, log: (line: string) => void): DriverContext {
+export function driverContext(
+  page: Page,
+  stream: Pick<RecordStream, 'subscribe'>,
+  log: (line: string) => void,
+): DriverContext {
   return {
     waitForEvent: (event, opts = {}) =>
       waitForGtmEvent(page, event, opts.timeoutMs ?? 10_000, opts.count ?? 1),
-    waitForConsentUpdate: (click, opts = {}) =>
-      waitForConsentUpdate(page, click, opts.timeoutMs ?? 10_000),
+    waitForRecord: (predicate, action, timeoutMs) =>
+      waitForRecord(stream, predicate, action, timeoutMs),
     log,
   }
 }
@@ -78,10 +86,10 @@ export async function runDriver(
   driver: Driver,
   driverPath: string,
   page: Page,
-  log: (line: string) => void,
+  ctx: DriverContext,
 ): Promise<void> {
   try {
-    await driver(page, driverContext(page, log))
+    await driver(page, ctx)
   } catch (err) {
     if (err instanceof DriverError) throw err
     throw new DriverError(driverPath, err instanceof Error ? err.message : String(err), {

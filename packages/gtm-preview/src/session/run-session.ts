@@ -1,13 +1,18 @@
-import { chromium, type Browser } from 'playwright'
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  type Page,
+} from 'playwright'
 import type { RunnableScenario } from '../scenario/schema'
 import type { RawSession } from '../report/parse-records'
-import type { Hit } from '../report/types'
+import type { Hit, HookName } from '../report/types'
 import {
   EMIT_BINDING,
   debugQueueInitScript,
   type EmittedItem,
   type RawDataLayerPush,
-  type RawRecord,
 } from './debug-queue'
 import { decideHit, parseHit } from './hit-policy'
 import {
@@ -17,8 +22,8 @@ import {
   toDebugBuildUrl,
   toGoogleTagDebugUrl,
 } from './preview-url'
-import { contextOptionsFor, gpcInitScript, sessionConsent } from './consent'
-import { loadDriver, runDriver } from './driver'
+import { driverContext, loadDriver, runDriver, type DriverContext } from './driver'
+import { RecordStream } from './record-stream'
 import { executeStep } from './steps'
 
 /** Playwright's recorder is the same private call `playwright codegen --output` uses. */
@@ -44,42 +49,132 @@ export interface RunOptions {
   /**
    * Turn on Playwright's recorder for the whole session and write the generated code (the
    * "Node.js Library" shape) to this file. Actions performed by steps or a driver are
-   * recorded too, which is how this is tested headless. A consent driver's clicks are not:
-   * the scenario already names that driver, and a replay would click a banner that is gone.
+   * recorded too, which is how this is tested headless.
    */
   recordTo?: string
+
+  // Hooks, in the order they apply. Each function is awaited. When one fails, or the browser
+  // refuses `contextOptions`, the run ends there: `runSession` resolves with what was captured,
+  // `failedHook` names the hook, the first entry in `errors` is its message, and no later hook
+  // runs. A rejected container, step or driver still makes `runSession` reject.
+
+  /**
+   * Options for the browser context, such as `extraHTTPHeaders` or `recordVideo`. A HAR recorded
+   * with `recordHar` holds the container's authorization code in the debug build's response body
+   * unless it sets `content: 'omit'`; the code is redacted only from what `runSession` returns.
+   */
+  contextOptions?: BrowserContextOptions
+  /**
+   * Scripts that run in every page before the page's own, added before the first page opens. One
+   * that throws or does not parse is not reported: the run goes on as if it had worked, so check
+   * its effect from `afterLoad` when it matters.
+   */
+  initScripts?: readonly string[]
+  /** Runs once the context is open and before it has a page. */
+  onContext?: (context: BrowserContext) => Promise<void> | void
+  /** Runs once the start URL has loaded and before the first step or the flow driver. */
+  afterLoad?: (page: Page, ctx: DriverContext) => Promise<void> | void
+  /**
+   * Runs once the steps or the flow driver are done and the session has settled, before the
+   * context closes. What the page does during it is still captured. Skipped when a person
+   * closed the window during `pause`, since there is no page left.
+   */
+  beforeClose?: (page: Page) => Promise<void> | void
 }
 
-export class ContainerLoadError extends Error {}
+/** Google refused one or more containers, which means their authorization codes are wrong. */
+export class ContainerLoadError extends Error {
+  constructor(
+    message: string,
+    /** Public ids of every container that was refused. */
+    public readonly rejected: readonly string[],
+  ) {
+    super(message)
+  }
+}
+
+/**
+ * A caller's hook failed. `runSession` catches it and resolves with `failedHook` set to `hook`
+ * and the message first in `errors`, so a caller sees this class only through its own code.
+ */
+export class HookError extends Error {
+  constructor(
+    public readonly hook: HookName,
+    cause: unknown,
+  ) {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    super(`the ${hook} hook failed and ended the run: ${message}`, { cause })
+  }
+}
+
+async function runHook<T>(name: HookName, hook: () => Promise<T> | T): Promise<T> {
+  try {
+    return await hook()
+  } catch (err) {
+    throw new HookError(name, err)
+  }
+}
 
 /**
  * Drive one scenario in a fresh Chromium context and return everything captured, with the
- * authorization code redacted from every string.
+ * authorization code redacted from every string. The context is closed before this resolves, so
+ * files it writes on close, such as a video, are complete.
  */
 export async function runSession(
   scenario: RunnableScenario,
   opts: RunOptions = {},
 ): Promise<RawSession> {
   const log = opts.log ?? (() => {})
+  const hits: Hit[] = []
+  const errors: string[] = []
+  const stream = new RecordStream()
+  const dataLayer: RawDataLayerPush[] = []
+  // Every container the scenario names, by id, and the status each request came back with.
+  const instrumented = new Map(scenario.containers.map((c) => [c.id, c]))
+  const statusById = new Map<string, number>()
+  const unnamed = new Set<string>()
+  const primary = scenario.container.id
+  let startUrlLoaded = false
+
+  const redactSession = (): RawSession => {
+    const { records } = stream
+    // Only the debug build emits per-event records. It pauses on CONTAINER_STARTING only when the
+    // page carries a debug signal; without one it runs straight through and still emits.
+    const debugBuildLoaded = records.some((r) => r.messageType === 'EVENT_STARTED')
+    // A run that a hook ended before the start URL loaded says nothing about the page.
+    if (startUrlLoaded) {
+      for (const container of scenario.containers) {
+        if (statusById.has(container.id)) continue
+        errors.push(
+          `the page never requested container ${container.id}; the scenario expected ${scenario.containers.map((c) => c.id).join(', ')} at ${scenario.startUrl}`,
+        )
+      }
+      if (!debugBuildLoaded) errors.push('no EVENT_STARTED records: the debug build did not run')
+    }
+    const redact = <T>(v: T): T =>
+      JSON.parse(redactAuthCode(JSON.stringify(v), scenario.authCode)) as T
+    return redact({ records, hits, dataLayer, errors, debugBuildLoaded })
+  }
+
   const browser: Browser = await chromium.launch({ headless: opts.headless ?? true })
+  let context: BrowserContext | undefined
   try {
-    const context = await browser.newContext(contextOptionsFor(scenario.consent.path))
-    if (scenario.consent.path === 'gpc') await context.addInitScript(gpcInitScript())
-    if (opts.recordTo && !scenario.consentDriverPath) await enableRecorder(context, opts.recordTo)
+    const { contextOptions, onContext, afterLoad, beforeClose } = opts
+    context = contextOptions
+      ? await runHook('contextOptions', () => browser.newContext(contextOptions))
+      : await browser.newContext()
+    for (const script of opts.initScripts ?? []) await context.addInitScript(script)
+    if (onContext) {
+      const opened = context
+      await runHook('onContext', () => onContext(opened))
+    }
+    if (opts.recordTo) await enableRecorder(context, opts.recordTo)
     const page = await context.newPage()
-    const hits: Hit[] = []
-    const errors: string[] = []
-    const records: RawRecord[] = []
-    const dataLayer: RawDataLayerPush[] = []
-    // Every container the scenario names, by id, and the status each request came back with.
-    const instrumented = new Map(scenario.containers.map((c) => [c.id, c]))
-    const statusById = new Map<string, number>()
-    const unnamed = new Set<string>()
-    const primary = scenario.container.id
+    const ctx = driverContext(page, stream, log)
 
     // Records stream to Node as they happen so a navigation cannot lose them.
     await page.exposeBinding(EMIT_BINDING, (_source, item: EmittedItem) => {
-      if (item.kind === 'record') records.push(item.value)
+      if (item.kind === 'record') stream.push(item.value)
       else dataLayer.push(item.value)
     })
     await page.addInitScript(debugQueueInitScript())
@@ -154,36 +249,20 @@ export async function runSession(
       },
     )
 
-    // Load the drivers before the browser does anything so a bad module fails fast.
-    const consentDriver = scenario.consentDriverPath
-      ? await loadDriver(scenario.consentDriverPath)
-      : undefined
+    // Load the driver before the browser does anything so a bad module fails fast.
     const driver = scenario.driverPath ? await loadDriver(scenario.driverPath) : undefined
     const failIfContainerRejected = () => {
-      for (const container of scenario.containers) {
-        const status = statusById.get(container.id)
-        if (status === undefined || status === 200) continue
-        throw new ContainerLoadError(
-          `container ${container.id} env-${container.environment} returned HTTP ${status}; check the authorization code${container.authCodeEnv ? ` in ${container.authCodeEnv}` : ''}`,
-        )
-      }
-    }
-    const redactSession = (): RawSession => {
-      for (const container of scenario.containers) {
-        if (statusById.has(container.id)) continue
-        errors.push(
-          `the page never requested container ${container.id}; the scenario expected ${scenario.containers.map((c) => c.id).join(', ')} at ${scenario.startUrl}`,
-        )
-      }
-      // Only the debug build emits per-event records. It pauses on CONTAINER_STARTING only when the
-      // page carries a debug signal; without one it runs straight through and still emits.
-      const debugBuildLoaded = records.some((r) => r.messageType === 'EVENT_STARTED')
-      if (!debugBuildLoaded) errors.push('no EVENT_STARTED records: the debug build did not run')
-      const redact = <T>(v: T): T =>
-        JSON.parse(redactAuthCode(JSON.stringify(v), scenario.authCode)) as T
-      // A consent driver that fails ends the run, so a session that gets here ran its path.
-      const consent = sessionConsent(scenario.consent)
-      return redact({ records, hits, dataLayer, errors, debugBuildLoaded, consent })
+      const rejected = scenario.containers.filter((c) => (statusById.get(c.id) ?? 200) !== 200)
+      if (rejected.length === 0) return
+      throw new ContainerLoadError(
+        rejected
+          .map(
+            (c) =>
+              `container ${c.id} env-${c.environment} returned HTTP ${statusById.get(c.id)}; check the authorization code${c.authCodeEnv ? ` in ${c.authCodeEnv}` : ''}`,
+          )
+          .join('. '),
+        rejected.map((c) => c.id),
+      )
     }
     const waitForContainerStatus = async (timeoutMs = 5000) => {
       const until = Date.now() + timeoutMs
@@ -192,19 +271,16 @@ export async function runSession(
 
     log(`opening ${scenario.startUrl}`)
     await page.goto(scenario.startUrl, { waitUntil: 'load' })
+    startUrlLoaded = true
     // A rejected container request (wrong or rotated code) must fail before any step runs,
     // otherwise a waitForEvent timeout would mask it.
     await waitForContainerStatus()
     failIfContainerRejected()
     try {
-      if (consentDriver && scenario.consentDriverPath) {
-        log(`consent ${scenario.consent.path}: ${scenario.consentDriverPath}`)
-        await runDriver(consentDriver, scenario.consentDriverPath, page, log)
-        if (opts.recordTo) await enableRecorder(context, opts.recordTo)
-      }
+      if (afterLoad) await runHook('afterLoad', () => afterLoad(page, ctx))
       if (driver && scenario.driverPath) {
         log(`driver: ${scenario.driverPath}`)
-        await runDriver(driver, scenario.driverPath, page, log)
+        await runDriver(driver, scenario.driverPath, page, ctx)
       }
       for (const [index, step] of scenario.steps.entries()) {
         log(`step ${index}: ${step.kind}`)
@@ -226,8 +302,18 @@ export async function runSession(
       }
     }
     if (scenario.settleMs > 0) await page.waitForTimeout(scenario.settleMs)
+    if (beforeClose) await runHook('beforeClose', () => beforeClose(page))
     return redactSession()
+  } catch (err) {
+    if (!(err instanceof HookError)) throw err
+    errors.unshift(err.message)
+    return { ...redactSession(), failedHook: err.hook }
   } finally {
-    await browser.close()
+    // browser.close() alone returns while files the context writes are still being finished.
+    try {
+      await context?.close()
+    } finally {
+      await browser.close()
+    }
   }
 }

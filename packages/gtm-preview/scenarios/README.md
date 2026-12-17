@@ -22,57 +22,15 @@ A scenario is a JSON file the `run` command executes. Fields:
   Needs the `tagmanager.edit.containers` scope, because previewing writes an environment.
 - `hits`: `dry` (default, abort every vendor hit in the browser), `debug` (send hits, mark
   GA4 ones with `_dbg=1` for DebugView), or `live` (send untouched).
-- `consent`: optional. Which consent state the run exercises. The report and the Tag Assistant
-  file repeat it. See [Consent paths](#consent-paths).
 - `settleMs`: how long to wait after the last step before collecting (default 1500).
 - `steps`: ordered list of `navigate`, `click`, `fill`, `scroll`, `wait`, `waitForEvent`,
   and `push` steps. See `src/scenario/schema.ts` for each step's fields.
 - `driver`: instead of `steps`, the path (relative to the scenario file) of a module whose
   default export is `async (page, ctx) => {}`. `page` is the Playwright page with the
   container already instrumented; `ctx.waitForEvent(name)` resolves when GTM reports that
-  event, and `ctx.waitForConsentUpdate(click)` makes a banner click and resolves when GTM
-  records the Consent Mode update that follows it. A driver is code the CLI executes with your permissions. A scenario may not have both
-  `steps` and a `driver`.
-
-## Consent paths
-
-`consent.path` is one of:
-
-- `none` (default): the run does nothing about consent.
-- `accept` or `decline`: `consent.driver` names a module, relative to the scenario file, that
-  clicks the site's banner. It is required for these two paths and refused for the others. It
-  runs after the start URL loads and before `steps` or `driver`.
-- `gpc`: the browser sends Global Privacy Control. Every request carries `Sec-GPC: 1` and
-  `navigator.globalPrivacyControl` is `true` in every page. No banner is clicked.
-
-```json
-{
-  "name": "contact-accepting",
-  "startUrl": "https://example.com/",
-  "container": { "id": "GTM-XXXXXXX", "environment": "Latest" },
-  "consent": { "path": "accept", "driver": "./flows/consent/cookiebot-accept.mjs" },
-  "driver": "./flows/contact.mjs"
-}
-```
-
-`flows/consent/cookiebot-accept.mjs` and `flows/consent/cookiebot-decline.mjs` click a Cookiebot
-banner. They were recorded against `test/fixtures/site/cookiebot.html` and have not run against a
-live Cookiebot banner.
-
-For another banner, record the click with no `consent` field in the scenario. Then make the click
-inside the wait, and name the driver in `consent`:
-
-```js
-const button = page.locator('#accept')
-await button.waitFor()
-await ctx.waitForConsentUpdate(() => button.click())
-```
-
-The wait ignores updates the page pushed before the click, such as one a banner sends while it
-loads. If the click fails, or GTM records no update after it, the run fails and writes no report.
-
-Path `none` says the scenario declared no consent path. A flow driver that clicks a banner itself
-still reports `none`, so move the click into a consent driver when the report has to state it.
+  event, and `ctx.waitForRecord(predicate, action)` performs the action and resolves with the
+  first matching debug record that follows it. A driver is code the CLI executes with your
+  permissions. A scenario may not have both `steps` and a `driver`.
 
 ## Recording a driver
 
@@ -87,8 +45,6 @@ still reports `none`, so move the click into a consent driver when the report ha
    runner performs it.
 4. Add `await ctx.waitForEvent('...')` after actions that push events so replay waits for GTM
    instead of racing it, then add `"driver": "./flows/<name>.recorded.mjs"` to the scenario.
-   Under a `consent` path the banner click is left out of the recording, because the consent
-   driver makes it.
 5. Replay headless with `pnpm dev run scenarios/<name>.json`.
 
 `test/fixtures/drivers/codegen-like.mjs` is a driver made this way against the fixture site.

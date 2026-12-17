@@ -46,40 +46,6 @@ export async function waitForGtmEvent(
   }
 }
 
-/**
- * Run `click`, then resolve once GTM has recorded a Consent Mode update that came after it
- * started. Taking the click as an argument puts the cut-off before it, so an update the page
- * pushed while loading does not count and one pushed inside the click handler does. A consent
- * default never counts. Records are compared by time, so a banner may reload the page.
- */
-export async function waitForConsentUpdate(
-  page: Page,
-  click: () => Promise<unknown>,
-  timeoutMs: number,
-): Promise<void> {
-  const since = Date.now()
-  await click()
-  try {
-    await page.waitForFunction(
-      ({ global, since }) => {
-        const records = (window as unknown as Record<string, unknown[]>)[global] ?? []
-        return records.some((r) => {
-          const rec = r as { messageType?: string; command?: string; capturedAt: number }
-          return (
-            rec.messageType === 'CONSENT_STATE' &&
-            rec.command === 'update' &&
-            rec.capturedAt > since
-          )
-        })
-      },
-      { global: RECORDS_GLOBAL, since },
-      { timeout: timeoutMs },
-    )
-  } catch {
-    throw new Error(`GTM recorded no consent update within ${timeoutMs}ms of the click`)
-  }
-}
-
 export async function executeStep(page: Page, step: Step, index: number): Promise<void> {
   try {
     switch (step.kind) {

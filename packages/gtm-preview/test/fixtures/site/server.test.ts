@@ -21,22 +21,14 @@ describe('fixture site', () => {
     expect(html).toContain("'GTM-OTHER99'")
     expect(html).not.toContain('__GTM_ID')
   })
-  it('serves a Cookiebot-shaped banner page', async () => {
-    const html = await (await fetch(site.baseUrl + '/cookiebot.html')).text()
-    expect(html).toContain("'GTM-TEST123'")
-    expect(html).toContain('id="CybotCookiebotDialog"')
-    expect(html).toContain('id="CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll"')
-    expect(html).toContain('id="CybotCookiebotDialogBodyButtonDecline"')
-    expect(html).toMatch(/gtag\('consent', 'default'/)
-    expect(html).toMatch(/gtag\('consent', 'update'/)
+  it('echoes the headers a request carried', async () => {
+    const res = await fetch(site.baseUrl + '/request-headers', { headers: { 'x-fixture': 'yes' } })
+    expect(await res.json()).toMatchObject({ 'x-fixture': 'yes' })
   })
-  it('records the path and headers of every request it receives', async () => {
-    const before = site.requests.length
-    await fetch(site.baseUrl + '/page2.html?x=1', { headers: { 'Sec-GPC': '1' } })
-    await fetch(site.baseUrl + '/nope.html')
-    const seen = site.requests.slice(before)
-    expect(seen.map((r) => r.path)).toEqual(['/page2.html', '/nope.html'])
-    expect(seen.map((r) => r.headers['sec-gpc'])).toEqual(['1', undefined])
+  it('serves a page without a container that writes debug records itself', async () => {
+    const html = await (await fetch(site.baseUrl + '/records.html')).text()
+    expect(html).toContain('google.tagmanager.debugui2.queue')
+    expect(html).not.toContain('googletagmanager.com')
   })
   it('serves the second page and 404s for anything else', async () => {
     expect((await fetch(site.baseUrl + '/page2.html')).status).toBe(200)

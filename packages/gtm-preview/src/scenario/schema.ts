@@ -36,43 +36,6 @@ const ContainerSchema = z.object({
 })
 export type ContainerSpec = z.infer<typeof ContainerSchema>
 
-export const ConsentPathSchema = z.enum(['none', 'accept', 'decline', 'gpc'])
-export type ConsentPath = z.infer<typeof ConsentPathSchema>
-
-/**
- * The consent state a run exercises. `accept` and `decline` click the site's own banner
- * through a recorded driver; `gpc` sends the Global Privacy Control signal and clicks
- * nothing; `none` does neither. Pushing a Consent Mode update ourselves is not offered, so a
- * grant in a report always came from the page (ADR 0004).
- */
-const ConsentSchema = z
-  .object({
-    path: ConsentPathSchema.default('none'),
-    /**
-     * Path, relative to the scenario file, of the driver module that clicks the banner. Same
-     * shape as the scenario's `driver`, and also executed code.
-     */
-    driver: z.string().min(1).optional(),
-  })
-  .strict()
-  .superRefine((c, ctx) => {
-    const clicksBanner = c.path === 'accept' || c.path === 'decline'
-    if (clicksBanner && !c.driver) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['driver'],
-        message: `path ${c.path} needs a driver that clicks the banner`,
-      })
-    }
-    if (!clicksBanner && c.driver) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['driver'],
-        message: `path ${c.path} clicks no banner, so it takes no driver`,
-      })
-    }
-  })
-
 export const ScenarioSchema = z
   .object({
     name: z.string().min(1),
@@ -86,8 +49,6 @@ export const ScenarioSchema = z
     alsoInstrument: z.array(ContainerSchema).default([]),
     hits: HitPolicySchema.default('dry'),
     settleMs: z.number().int().nonnegative().default(1500),
-    /** Which consent state the run exercises. Happens before `steps` or `driver`. */
-    consent: ConsentSchema.default({}),
     steps: z.array(StepSchema).default([]),
     /**
      * Path, relative to the scenario file, of a module whose default export is
@@ -115,8 +76,6 @@ export type LoadedScenario = Scenario & {
   authCodes?: Record<string, string>
   /** Absolute path of the driver module when the scenario names one. */
   driverPath?: string
-  /** Absolute path of the consent driver module when the consent path clicks a banner. */
-  consentDriverPath?: string
 }
 
 /** A scenario the runner can execute: code present, environment numeric. */
@@ -125,6 +84,8 @@ export interface InstrumentedContainer {
   id: string
   environment: number
   authCode: string
+  /** Where the code came from; only a cached one is worth refetching when it is rejected. */
+  codeSource: 'env' | 'cache' | 'api'
   /** Named only when the code came from the environment, for the error message. */
   authCodeEnv?: string
 }
@@ -134,7 +95,6 @@ export type RunnableScenario = Omit<LoadedScenario, 'authCode' | 'container'> & 
   container: Scenario['container'] & { environment: number }
   /** Every container to instrument, the scenario's own first. */
   containers: InstrumentedContainer[]
-  codeSource: 'env' | 'cache' | 'api'
   /** The environment's name and type in Tag Manager, when the API supplied the code. */
   environmentName?: string
   environmentType?: string
@@ -181,9 +141,6 @@ export function resolveScenario(
       ? scenario.driver
       : resolve(scenarioDir, scenario.driver)
   }
-  if (scenario.consent.driver) {
-    loaded.consentDriverPath = resolve(scenarioDir, scenario.consent.driver)
-  }
   return loaded
 }
 
@@ -225,8 +182,8 @@ export function runnableFromEnv(scenario: LoadedScenario): RunnableScenario {
       id: spec.id,
       environment: spec.environment as number,
       authCode: scenario.authCodes![spec.id]!,
+      codeSource: 'env' as const,
       authCodeEnv: spec.authCodeEnv,
     })),
-    codeSource: 'env',
   }
 }

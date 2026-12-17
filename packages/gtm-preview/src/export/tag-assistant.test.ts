@@ -24,10 +24,7 @@ const fired = messages.find((m) => m.eventName === 'form_submit')!
 
 describe('buildTagAssistantExport', () => {
   it('matches the key and type shape of a real Tag Assistant export at every level', () => {
-    // Our one addition sits under its own key; everything else is Tag Assistant's.
-    const { gtmPreview, ...native } = doc
-    expect(gtmPreview).toBeDefined()
-    expectShape(native, shape.root)
+    expectShape(doc, shape.root)
     expectShape(data, shape.data)
     expectShape(data.domainDetails, shape.domainDetails)
     expectShape(container, shape.container)
@@ -70,15 +67,6 @@ describe('buildTagAssistantExport', () => {
       expectShape(l, shape.containerLoadInfo)
     for (const v of Object.values(container.vendorTemplates as object))
       expectShape(v, shape.vendorTemplatesEntry)
-  })
-
-  it('states the consent path the session exercised, as the report does', () => {
-    const exportOf = (consent?: RawSession['consent']) =>
-      buildTagAssistantExport({ ...(raw as unknown as RawSession), consent }, opts).gtmPreview
-    expect(exportOf()).toEqual({ consent: { path: 'none', gpc: false } })
-    const decline = { path: 'decline', driver: './flows/consent/d.mjs', gpc: false } as const
-    expect(exportOf(decline)).toEqual({ consent: decline })
-    expect(exportOf({ path: 'gpc', gpc: true })).toEqual({ consent: { path: 'gpc', gpc: true } })
   })
 
   it('numbers messages from the latest down to 1, like Tag Assistant', () => {

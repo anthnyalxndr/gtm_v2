@@ -134,28 +134,20 @@ describe('buildReport on a captured session', () => {
     expect(empty.container.debugBuildLoaded).toBe(false)
     expect(empty.events).toEqual([])
     expect(empty.errors).toEqual(['x'])
-  })
-})
-
-describe('the consent path a session exercised (issue 84)', () => {
-  const session = raw as unknown as RawSession
-
-  it('reports path none for a session that declared nothing', () => {
-    expect(report.consent).toEqual({ path: 'none', gpc: false })
+    expect(empty).not.toHaveProperty('failedHook')
   })
 
-  it('reports the path, the driver and the GPC flag the session recorded', () => {
-    const accept = { path: 'accept', driver: './flows/consent/a.mjs', gpc: false } as const
-    expect(buildReport({ ...session, consent: accept }, meta).consent).toEqual(accept)
-    const gpc = { path: 'gpc', gpc: true } as const
-    expect(buildReport({ ...session, consent: gpc }, meta).consent).toEqual(gpc)
-  })
-
-  it('stays version 1, and a report written before the field still parses', () => {
-    const written = JSON.parse(JSON.stringify(report)) as Record<string, unknown>
-    expect(SessionReportSchema.parse(written).consent).toEqual({ path: 'none', gpc: false })
-    delete written.consent
-    expect(SessionReportSchema.parse(written).version).toBe(1)
+  it('names the hook that ended the run, and the schema accepts it', () => {
+    const raw = { records: [], hits: [], dataLayer: [], errors: ['hook message'] }
+    const report = buildReport(
+      { ...raw, debugBuildLoaded: false, failedHook: 'afterLoad' },
+      {
+        scenario: { name: 's', startUrl: 'https://example.test/' },
+        container: { id: 'GTM-ABC1234', environment: 2 },
+        hitPolicy: 'dry',
+      },
+    )
+    expect(SessionReportSchema.parse(report).failedHook).toBe('afterLoad')
   })
 })
 

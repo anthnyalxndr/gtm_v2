@@ -1,4 +1,4 @@
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
+import { createServer, type Server } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,23 +7,25 @@ const root = fileURLToPath(new URL('.', import.meta.url))
 
 export interface FixtureSite {
   baseUrl: string
-  /** Every request the server received, in order, query string dropped. */
-  requests: { path: string; headers: IncomingHttpHeaders }[]
   close: () => Promise<void>
 }
 
 /**
  * Serve the fixture pages on a free port with the container ids substituted in. The second id
  * is only used by two-containers.html, which exists to exercise a page carrying more than one.
+ * `/request-headers` answers with the headers the request carried, as JSON.
  */
 export async function startFixtureSite(
   containerId = 'GTM-FIXTURE',
   secondContainerId = 'GTM-SECOND',
 ): Promise<FixtureSite> {
-  const requests: FixtureSite['requests'] = []
   const server: Server = createServer(async (req, res) => {
     const path = (req.url ?? '/').split('?')[0] ?? '/'
-    requests.push({ path, headers: req.headers })
+    if (path === '/request-headers') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(req.headers))
+      return
+    }
     const file = path === '/' ? 'index.html' : path.replace(/^\//, '')
     try {
       const html = await readFile(join(root, file), 'utf8')
@@ -43,7 +45,6 @@ export async function startFixtureSite(
   if (!address || typeof address === 'string') throw new Error('fixture server did not bind a port')
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
-    requests,
     close: () => new Promise((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
   }
 }

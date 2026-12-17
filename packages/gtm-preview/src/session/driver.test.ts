@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
-import { RECORDS_GLOBAL } from './debug-queue'
 import { DriverError, driverContext, loadDriver, runDriver } from './driver'
+import { RecordStream } from './record-stream'
 import type { Page } from 'playwright'
 
 const fixture = (name: string) =>
@@ -26,59 +26,30 @@ describe('runDriver', () => {
   it('wraps a throwing driver in a DriverError that names the file', async () => {
     const path = fixture('throws.mjs')
     const driver = await loadDriver(path)
-    const err = await runDriver(driver, path, {} as Page, () => {}).catch((e: unknown) => e)
+    const page = {} as Page
+    const ctx = driverContext(page, new RecordStream(), () => {})
+    const err = await runDriver(driver, path, page, ctx).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(DriverError)
     expect((err as Error).message).toMatch(/throws\.mjs: boom from the driver/)
   })
 })
 
-describe('ctx.waitForConsentUpdate', () => {
-  afterEach(() => vi.unstubAllGlobals())
-  /** A page whose in-page predicate runs here, once, against the records it holds by then. */
-  const pageWith = (records: unknown[]) => {
-    vi.stubGlobal('window', { [RECORDS_GLOBAL]: records })
-    return {
-      waitForFunction: async (fn: (arg: unknown) => boolean, arg: unknown) => {
-        if (!fn(arg)) throw new Error('timeout')
-      },
-    } as unknown as Page
-  }
-  const consent = (command: string, capturedAt: number) => ({
-    messageType: 'CONSENT_STATE',
-    command,
-    capturedAt,
-  })
-  const onLoad = consent('update', Date.now() - 1000)
-  const soon = () => Date.now() + 5
-
-  it('resolves for an update the click pushes before it returns', async () => {
-    const records: unknown[] = [onLoad]
-    const ctx = driverContext(pageWith(records), () => {})
-    const click = async () => void records.push(consent('update', soon()))
-    await expect(ctx.waitForConsentUpdate(click)).resolves.toBeUndefined()
-  })
-
-  it('does not take an update the page pushed while loading for the one the click causes', async () => {
-    const ctx = driverContext(pageWith([onLoad]), () => {})
-    await expect(ctx.waitForConsentUpdate(async () => {}, { timeoutMs: 5 })).rejects.toThrow(
-      /GTM recorded no consent update within 5ms of the click/,
+describe('driverContext', () => {
+  it('gives a driver waitForRecord over the session records', async () => {
+    const stream = new RecordStream()
+    const ctx = driverContext({} as Page, stream, () => {})
+    const record = { messageType: 'TAG_STATUS', capturedAt: Date.now() + 1 }
+    const found = await ctx.waitForRecord(
+      (r) => r.messageType === 'TAG_STATUS',
+      () => stream.push(record),
     )
-  })
-
-  it('does not take a consent default for an update', async () => {
-    const records: unknown[] = []
-    const ctx = driverContext(pageWith(records), () => {})
-    const click = async () => void records.push(consent('default', soon()))
-    await expect(ctx.waitForConsentUpdate(click, { timeoutMs: 5 })).rejects.toThrow(
-      /no consent update/,
-    )
-  })
-
-  it('reports a click that fails as itself', async () => {
-    const ctx = driverContext(pageWith([]), () => {})
-    const click = async () => {
-      throw new Error('button not found')
-    }
-    await expect(ctx.waitForConsentUpdate(click)).rejects.toThrow('button not found')
+    expect(found).toBe(record)
+    await expect(
+      ctx.waitForRecord(
+        () => true,
+        () => {},
+        20,
+      ),
+    ).rejects.toThrow(/within 20ms/)
   })
 })
