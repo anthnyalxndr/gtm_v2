@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture with a banner that slides in</title>
+    <style>
+      #banner {
+        display: none;
+      }
+      #banner.open {
+        display: block;
+        animation: slide 1s linear;
+      }
+      @keyframes slide {
+        from {
+          transform: translateX(600px);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Fixture with a banner that slides in</h1>
+    <!-- Only the element id is Cookiebot's, so the shipped driver can click it. -->
+    <div id="banner">
+      <button id="CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll">Allow all</button>
+    </div>
+    <script>
+      // There is no container on this page. The requests are vendor-shaped, and the update is the
+      // record GTM's debug build would push.
+      function ping(name) {
+        fetch('https://www.google-analytics.com/g/collect?v=2&tid=G-FIXTURE&en=' + name, {
+          mode: 'no-cors',
+        }).catch(function () {})
+      }
+      // The button is visible at once, and a tracker fires while it is still moving.
+      function openBanner() {
+        document.getElementById('banner').className = 'open'
+        setTimeout(ping, 400, 'while_sliding')
+      }
+      document.querySelector('#banner button').addEventListener('click', function () {
+        setTimeout(function () {
+          ping('after_click')
+          window['google.tagmanager.debugui2.queue'].push({
+            messageType: 'CONSENT_STATE',
+            command: 'update',
+          })
+        }, 50)
+      })
+      ping('on_load')
+    </script>
+  </body>
+</html>

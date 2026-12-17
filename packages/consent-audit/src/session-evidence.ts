@@ -1,0 +1,139 @@
+import { readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { BrowserContext, BrowserContextOptions, Page } from 'playwright'
+import { contextOptionsFor, startEvidence } from './evidence'
+import type { WatchChoice } from './driver'
+import { choiceOf, choiceWarnings, omittedWarnings, phaseWindows, type Click } from './phases'
+import type { CookieSnapshot, Evidence, Phase, PhaseWindow } from './types'
+
+/** Binding the page calls for every click it receives. */
+const CLICK_BINDING = '__consentAuditClick'
+
+/**
+ * Runs before any page script and in every frame. The capture phase on the window comes first,
+ * so no handler of the page can act on a click or stop it before it is reported.
+ */
+export const CLICK_LISTENER_SCRIPT = `window.addEventListener('click', (e) => window[${JSON.stringify(CLICK_BINDING)}]?.(e.isTrusted), true)`
+
+export interface SessionEvidenceRecorder {
+  /** For `newContext`, so every page the session opens is recorded. */
+  contextOptions: Pick<BrowserContextOptions, 'recordVideo'>
+  /**
+   * Name the context the evidence comes from and start listening for clicks. Call it before
+   * the context opens a page: gtm-preview's `onContext` hook is that moment.
+   */
+  attach(context: BrowserContext): Promise<void>
+  /** Screenshot the page, save the cookie jar, and end the phase. */
+  capture(phase: Phase, page: Page): Promise<void>
+  /**
+   * Watch the consent driver make its click. The last click the page receives from the driver
+   * before GTM records the update is the choice, and it ends `before-consent`. A click that a
+   * script makes counts only when there is no other.
+   */
+  watchChoice: WatchChoice
+  /** The consent driver has returned. Ends `before-consent` here if no choice was seen. */
+  consentDriverDone(): void
+  /** Close the context if it is open and write the manifest. */
+  finish(): Promise<{ evidence: Evidence; phases: PhaseWindow[]; warnings: string[] }>
+  /**
+   * For a run that failed. Close the context and write the manifest for what was captured.
+   * If nothing was, delete the video so the directory is empty again and the same command can
+   * be run into it. Never throws, so the failure that led here stays the one reported.
+   */
+  abandon(log: (line: string) => void): Promise<void>
+}
+
+/** Start the evidence bundle of one run. Refuses a directory that is not empty. */
+export async function startSessionEvidence(opts: {
+  dir: string
+  label: string
+}): Promise<SessionEvidenceRecorder> {
+  const { dir } = opts
+  const bundle = await startEvidence(opts)
+  const cookies: Evidence['cookies'] = {}
+  const captured: { phase: Phase; at: number }[] = []
+  const pages: Page[] = []
+  let context: BrowserContext | undefined
+  // When each click reached us. Hits are timed on arrival too, so the two are comparable.
+  const clicks: Click[] = []
+  const waits: Click[][] = []
+  let driverDoneAt: number | undefined
+  // A screenshot on disk means the bundle has started and needs its manifest.
+  let wroteFile = false
+
+  const windows = (): PhaseWindow[] => {
+    const choice = choiceOf(waits)
+    return phaseWindows(captured, choice.at ?? driverDoneAt)
+  }
+
+  // A browser that crashed leaves a video that never completes. Nobody could delete it and
+  // retry before the command exits, so the manifest is written at once and names it as omitted.
+  const close = async () => {
+    await context?.close()
+    return bundle.finish({ omitIncomplete: true })
+  }
+
+  return {
+    contextOptions: contextOptionsFor(dir),
+
+    async attach(opened) {
+      context = opened
+      bundle.attach(opened)
+      opened.on('page', (page) => pages.push(page))
+      await opened.exposeBinding(CLICK_BINDING, (_source, trusted: boolean) => {
+        clicks.push({ at: Date.now(), trusted })
+      })
+      await opened.addInitScript(CLICK_LISTENER_SCRIPT)
+    },
+
+    async capture(phase, page) {
+      await bundle.snapshot(page, phase)
+      wroteFile = true
+      const file = await bundle.cookies(page.context(), page.url(), phase)
+      cookies[phase] = JSON.parse(await readFile(join(dir, file), 'utf8')) as CookieSnapshot
+      captured.push({ phase, at: Date.now() })
+    },
+
+    async watchChoice(wait) {
+      const before = clicks.length
+      try {
+        await wait()
+      } finally {
+        waits.push(clicks.slice(before))
+      }
+    },
+
+    consentDriverDone() {
+      driverDoneAt ??= Date.now()
+    },
+
+    async finish() {
+      const { files, omitted } = await close()
+      const choice = choiceOf(waits)
+      const warnings = [
+        ...omittedWarnings(omitted),
+        ...choiceWarnings({
+          driverDone: driverDoneAt !== undefined,
+          afterConsent: captured.some(({ phase }) => phase === 'after-consent'),
+          choice,
+        }),
+      ]
+      return { evidence: { dir, files, omitted, cookies }, phases: windows(), warnings }
+    },
+
+    async abandon(log) {
+      try {
+        if (wroteFile) {
+          await close()
+          log(`the evidence captured before the failure is in ${dir}`)
+          return
+        }
+        await context?.close()
+        const videos = await Promise.all(pages.map((page) => page.video()?.path()))
+        await Promise.all(videos.map((path) => path && rm(path, { force: true })))
+      } catch (err) {
+        log(`the evidence in ${dir} is unfinished: ${err instanceof Error ? err.message : err}`)
+      }
+    },
+  }
+}

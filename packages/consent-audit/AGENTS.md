@@ -1,0 +1,164 @@
+# AGENTS.md
+
+> Single source of truth for this package. `CLAUDE.md` points here. Keep this file current; it is
+> read by every coding agent.
+
+This package lives in the gtm workspace (`packages/consent-audit` of `anthnyalxndr/gtm_v2`),
+beside gtm-preview, which it drives. The hooks, the verify gate, CI, the task issues and the
+decision log are the workspace's, at the repository root. Paths here are relative to this
+directory.
+
+## Project
+
+**consent-audit** produces consent evidence for a site that counsel can rely on. It runs one
+gtm-preview session down one consent path and records what the site sent before the visitor
+chose, after they chose, and at the end of the visit, with a screenshot, the cookie jar and a
+video to back each phase.
+
+The owner decided on 2026-12-17 that everything that names consent or evidence lives here, and
+gtm-preview stays a neutral recorder. Do not add consent logic to gtm-preview. If this package
+needs something gtm-preview cannot give through its hooks, record the gap in the task and add a
+generic hook there in its own pull request.
+
+This package was ported from gtm-preview pull requests 88, 89 and 90, which were reverted from
+gtm-preview by pull request 95. The phase boundary and warning rules come from the four review
+rounds on pull request 90; its comments are their spec.
+
+## The command
+
+```
+consent-audit run <scenario.json> --path none|accept|decline|gpc [--driver <path>] --evidence <dir> [--out <report.json>] [--headed]
+```
+
+- The scenario is gtm-preview's scenario file. Its steps or flow driver run after the consent path.
+- `--path none` clicks nothing and sends no signal. `--path gpc` sends Global Privacy Control:
+  the `Sec-GPC: 1` header on every request of the context, and an init script that defines
+  `navigator.globalPrivacyControl` as true on `Navigator.prototype` before any page script runs.
+  `--path accept` and `--path decline` need `--driver`, a module that clicks the site's banner
+  (`scenarios/flows/consent/README.md` explains how to write one). No other path takes one.
+- `--evidence` is a new or empty directory. The command refuses a directory that holds anything.
+- `--out` defaults to `<evidence dir>.report.json` beside the directory, and may not be inside it.
+- Exit codes: 0 for a finished run, 1 for a run that failed or ended early, 2 for a command it
+  could not start (bad arguments, an unreadable scenario, a missing code).
+
+## How a run uses gtm-preview
+
+consent-audit imports `@anthnyalxndr/gtm-preview/lib` (`workspace:^`). That import resolves to
+gtm-preview's `dist/`, so build gtm-preview after changing it; the root `pnpm verify` builds every
+package in dependency order first. `runAudit` in `src/run.ts` calls `runSession` with these hooks:
+
+| Hook             | What consent-audit does there                                                                  |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `contextOptions` | `recordVideo` into the evidence directory, and `Sec-GPC: 1` on path gpc                        |
+| `initScripts`    | The GPC script on path gpc                                                                     |
+| `onContext`      | Registers the click binding and the capture-phase click listener, names the context            |
+| `afterLoad`      | Settles, captures `before-consent`, runs the consent driver, settles, captures `after-consent` |
+| `beforeClose`    | Captures `end`                                                                                 |
+
+The consent driver gets gtm-preview's driver context plus `waitForConsentUpdate(click, { timeoutMs })`
+(`src/driver.ts`). It is built on `ctx.waitForRecord`: the click is the action, and the first
+`CONSENT_STATE` record with command `update` captured after the click began ends the wait.
+
+A failed consent driver is a failed `afterLoad` hook, so `runSession` resolves with `failedHook`
+set. The command still writes the manifest and the report, with a warning that the run ended
+early, and exits 1. A failed step, a failed flow driver or a rejected container makes
+`runSession` reject, and `beforeClose` does not run. The command then writes the manifest for
+what was captured. When nothing was captured it deletes the video so the directory is empty and
+the same command can run into it again.
+
+## Phases and the click boundary
+
+- `before-consent` is captured in `afterLoad` after `settleMs`, before the driver. `after-consent`
+  is captured after the driver returns and the page settles, only when a driver ran. `end` is
+  captured in `beforeClose`, after the steps or flow driver and `settleMs`.
+- Every hit is labelled by its `at` against the phase windows. A window starts where the one
+  before it ends, and a hit on a boundary belongs to the earlier phase. A hit after the `end`
+  capture is `end`. A hit after the last window of a run that ended early has phase `null`.
+- `before-consent` ends at the last trusted click (`isTrusted`) the page received while
+  `waitForConsentUpdate` waited. A scripted click counts only when no trusted one was seen. When no
+  click was seen, it ends when the driver returns. Without a driver it ends at its own capture.
+- Clicks are seen by an init script that listens on `window` in the capture phase, in every frame,
+  and reports `isTrusted` through a binding. Hits and clicks are both timed by Node's clock on
+  arrival, so they compare.
+- The report warns unless exactly one trusted click was seen. The wording is PR 90's, in
+  `src/phases.ts`, and the tests pin it. No click: "The tool saw no click while the consent choice
+  was being made, …". More than one, or a scripted one: "The tool saw N clicks … (n ordinary, m
+  made by a script) and cannot tell for certain which click, if any, was the choice. …"
+
+## The evidence bundle
+
+`src/evidence/` writes the bundle: a full-page PNG and a cookie snapshot per phase, the video, and
+`manifest.json`. The manifest lists every file with its byte size and sha256, plus the Playwright
+and Chromium versions and when the bundle was started. Cookie snapshots hold no values, and their
+page URL has no query or fragment. Each cookie is first or third party by the page's registrable
+domain, which Chromium decides from its Public Suffix List in a throwaway context that reaches no
+host. A WebM whose declared length does not match its size within 30 seconds is listed under
+`omitted` with a reason, not hashed, and the report warns about it. Nothing in the bundle is ever
+overwritten.
+
+## The report
+
+One zod schema, `ConsentAuditReportSchema` in `src/types.ts`, exported from the package entry
+(`src/lib.ts`) for the step that summarises reports. Every type is inferred from a schema there.
+
+| Field                      | What it holds                                                                 |
+| -------------------------- | ----------------------------------------------------------------------------- |
+| `version`                  | 1                                                                             |
+| `site`                     | `{ startUrl, origin }`                                                        |
+| `scenario`                 | The scenario's name                                                           |
+| `container`, `environment` | The primary container's public id and environment number                      |
+| `startedAt`, `finishedAt`  | ISO 8601 in local time with the offset, such as `-06:00`                      |
+| `consent`                  | `{ path, driver?, gpc }`; `driver` only on accept and decline                 |
+| `phases`                   | `[{ phase, until? }]`, `until` in epoch milliseconds, absent on end           |
+| `hits`                     | gtm-preview's hits, each with `phase`                                         |
+| `evidence`                 | `{ dir, files, omitted, cookies: { before-consent?, after-consent?, end? } }` |
+| `warnings`                 | Plain-language notes for the reader of the evidence                           |
+| `session`                  | gtm-preview's `SessionReport`, as `buildReport` made it                       |
+
+## Secrets
+
+- Codes come only from the environment variables the scenario names in `authCodeEnv`
+  (`runnableFromEnv`). Fetching codes through the Tag Manager API is private to gtm-preview's CLI.
+- No authorization code may reach the report, the evidence bundle, a log line or an error message.
+  gtm-preview redacts only the primary container's code, so `runAudit` redacts the code of every
+  container the scenario names from the report, from what it logs and from any error it throws
+  (`src/redact.ts`). Never record a HAR in this package; if one is ever needed, use
+  `recordHar: { content: 'omit' }`, since the debug build holds the code.
+- For the container tests, read the code of GTM-WNX8FFXW environment 2 from the owner-only cache
+  `~/.config/gtm-preview/environment-codes.json` into `GTM_AUTH_WNX8FFXW` for the test process only.
+  Never print it, log it, or write it into the repository or an evidence bundle.
+- The fixture site in `test/fixtures/site` and the test container GTM-WNX8FFXW are the only targets
+  for anything run from this repository. Never run a test or the command against a client site.
+
+## Tests
+
+| Kind                       | Where                                                                            | Needs                            |
+| -------------------------- | -------------------------------------------------------------------------------- | -------------------------------- |
+| Unit                       | `src/**/*.test.ts`                                                               | nothing                          |
+| Bundle and recorder        | `test/evidence.integration.test.ts`, `test/session-evidence.integration.test.ts` | Chromium                         |
+| Runs and the command       | `test/run-audit.integration.test.ts`                                             | Chromium                         |
+| Against the test container | `test/run-audit.container.integration.test.ts`                                   | Chromium and `GTM_AUTH_WNX8FFXW` |
+
+CI has no Chromium, so every browser test skips there and must be run locally
+(`pnpm browsers` once). The fixture site is a copy of gtm-preview's pattern with this package's
+own pages: the Cookiebot-shaped banner (`cookiebot.html`, and `?update-on-load` for a page that
+pushes a consent update while loading) and the banner that slides in (`slow-banner.html`).
+
+## Commands
+
+Run these from this directory, or from the root with `pnpm --filter @anthnyalxndr/consent-audit`.
+
+| Task                   | Command                                                     |
+| ---------------------- | ----------------------------------------------------------- |
+| Chromium (one time)    | `pnpm browsers`                                             |
+| Run the command (dev)  | `pnpm dev run <scenario.json> --path none --evidence <dir>` |
+| Build                  | `pnpm build`                                                |
+| This package's checks  | `pnpm verify` (lint, typecheck, test)                       |
+| One test file          | `pnpm vitest run src/phases.test.ts`                        |
+| Serve the fixture site | `pnpm fixture`                                              |
+
+## SDLC working agreements
+
+The workspace's, as in gtm-preview's `AGENTS.md`: Conventional Commits with no attribution
+trailer, a short-lived branch and a pull request for every change, tests with every change, never
+`--no-verify` or a force push, and secrets out of the repository.
