@@ -76,10 +76,10 @@ Environment authorization codes come from the Tag Manager API (`environments.lis
 scope only and cached owner-only under `~/.config/gtm-preview/`. The client's OAuth token in
 `~/.config/gtm-apply/` is shared with gtm-apply. Every container has Live (env 1) and Latest
 (env 2); a scenario names one. A 403 from the container with a cached code means the
-environment was reauthorized: the CLI refetches once and retries. Codes do not expire and
-unlock the unpublished container with full instrumentation, so they are secrets and never
-appear in logs, reports, or the repo. Google tags (`G-`, `GT-`) serve their debug build to
-anyone.
+environment was reauthorized: the CLI refetches the code of every container that was refused and
+retries once. Codes do not expire and unlock the unpublished container with full
+instrumentation, so they are secrets and never appear in logs, reports, or the repo. Google tags
+(`G-`, `GT-`) serve their debug build to anyone.
 
 Two reasons this replaced the earlier plan to predict firing from the API (ADR 0002):
 prediction was an inference and this is GTM's verdict, and the dependency is a versioned
@@ -96,15 +96,55 @@ signature taken from a real export (no data). Display names and thumbnails for t
 from `src/export/templates.ts`; unknown template ids fall back to the id. The authorization
 code is left out of the file unless `--include-auth` is passed on `run`.
 
+## Library entry and run hooks
+
+Another package in this workspace can run a session itself. It depends on this one with
+`workspace:^` and imports `@anthnyalxndr/gtm-preview/lib` (`src/lib.ts`). That entry exports:
+
+- `runSession`, `RunOptions` and `ContainerLoadError`
+- the scenario schema, `loadScenario`, and `runnableFromEnv`, which readies a scenario whose
+  codes come from environment variables
+- `buildReport`, which turns what `runSession` returns into a `SessionReport`
+- the `Driver` and `DriverContext` types, and every report type and zod schema
+
+The import resolves to `dist/`, so run `pnpm build` after a change here before using it from a
+sibling. Resolving codes through the Tag Manager API is still private to the CLI (`prepare` in
+`src/index.ts`).
+
+`RunOptions` takes these hooks, all optional, in the order they apply:
+
+| Hook             | When                                                                             |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `contextOptions` | Passed to `browser.newContext`, for example `extraHTTPHeaders` or `recordVideo`  |
+| `initScripts`    | Script sources added to the context before its first page                        |
+| `onContext`      | `(context)`, after the context opens and before its first page                   |
+| `afterLoad`      | `(page, ctx)`, after the start URL loads and before the steps or the flow driver |
+| `beforeClose`    | `(page)`, after the steps or driver and `settleMs`, before the context closes    |
+
+- **A hook that throws ends the run.** `runSession` then resolves with what it had captured, and
+  `errors` names the hook and repeats its message, so a caller must read `errors`. A rejected
+  container, a failed step and a failed driver still make `runSession` reject, and `beforeClose`
+  does not run after any of them.
+- **`runSession` closes the context before it resolves**, so a video or HAR file requested in
+  `contextOptions` is complete by then.
+- **`ctx.waitForRecord(predicate, action, timeoutMs?)`** starts `action` and resolves with the
+  first debug record captured after it began that `predicate` accepts. A record the page pushed
+  while loading does not count. Flow drivers get it too, beside `ctx.waitForEvent`.
+
+Hooks stay generic. This package records what GTM and the browser did, and a judgement about what
+a site should have done belongs in the package that calls it.
+
 ## Tech stack
 
 - TypeScript (strict), Node 22, pnpm workspace (`workspace:^` on `@anthnyalxndr/gtm-client`)
 - `playwright` (library, not `@playwright/test`) drives Chromium. `pnpm browsers` downloads it.
-  No unit test needs it; the one integration test that does is skipped unless its auth
-  environment variable is set.
+  No unit test needs it. The run-session integration test is skipped unless its auth
+  environment variable is set, and the hooks one is skipped when Chromium is not installed, as
+  in CI.
 - `zod` validates scenario files and Tag Manager API responses at the boundary
 - Vitest for unit tests. tsx runs the CLI in dev, tsup bundles it.
-- No HTTP server. The entry point is a CLI (`src/index.ts`, bin name `gtm-preview`).
+- No HTTP server. The entry points are a CLI (`src/index.ts`, bin name `gtm-preview`) and a
+  library (`src/lib.ts`).
 
 ## Commands
 
