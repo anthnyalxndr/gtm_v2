@@ -8,6 +8,8 @@ export interface RunCommand {
   headed: boolean
   raw?: string
   tagAssistant?: string
+  /** run only: where to write the evidence bundle. */
+  evidenceDir?: string
   /** record only: where to write the driver module generated from the recording. */
   driverOut?: string
   includeAuth: boolean
@@ -38,6 +40,9 @@ Options for run and record:
   --headed                Show the browser (record always does)
   --raw <path>            Also save the raw captured session (records, hits, dataLayer)
   --tag-assistant <path>  Also write a Tag Assistant import file
+  --evidence <dir>        run only: write an evidence bundle into this new or empty
+                          directory. It holds a screenshot and a cookie snapshot per
+                          consent phase, a video, and a manifest with their hashes
   --driver-out <path>     record only: driver module to write from the recording
                           (default: scenarios/flows/<scenario name>.recorded.mjs)
   --include-auth          Put the environment authorization code in the Tag Assistant file
@@ -72,6 +77,7 @@ export function parseArgs(argv: readonly string[]): Command {
     let headed = false
     let raw: string | undefined
     let tagAssistant: string | undefined
+    let evidenceDir: string | undefined
     let driverOut: string | undefined
     let includeAuth = false
     let refresh = false
@@ -83,6 +89,7 @@ export function parseArgs(argv: readonly string[]): Command {
         flag === '--out' ||
         flag === '--raw' ||
         flag === '--tag-assistant' ||
+        flag === '--evidence' ||
         flag === '--workspace' ||
         flag === '--driver-out'
       ) {
@@ -91,6 +98,7 @@ export function parseArgs(argv: readonly string[]): Command {
         if (flag === '--out') out = v
         else if (flag === '--raw') raw = v
         else if (flag === '--tag-assistant') tagAssistant = v
+        else if (flag === '--evidence') evidenceDir = v
         else if (flag === '--driver-out') driverOut = v
         else workspace = v
         i += 1
@@ -112,6 +120,9 @@ export function parseArgs(argv: readonly string[]): Command {
         throw new Error(`unknown flag: ${flag}`)
       }
     }
+    if (evidenceDir !== undefined && command === 'record') {
+      throw new Error('--evidence works with run only')
+    }
     return {
       kind: command,
       scenario,
@@ -120,6 +131,7 @@ export function parseArgs(argv: readonly string[]): Command {
       headed: headed || command === 'record',
       raw,
       tagAssistant,
+      evidenceDir,
       driverOut,
       includeAuth,
       refresh,

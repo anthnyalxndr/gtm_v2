@@ -166,6 +166,7 @@ async function run(command: RunCommand): Promise<number> {
     headless: !command.headed,
     pause: command.kind === 'record',
     recordTo,
+    evidenceDir: command.evidenceDir,
     log: (l: string) => console.error(l),
   }
   let scenario = await prepare(loaded, resolver, command.refresh, command.workspace)
@@ -189,6 +190,11 @@ async function run(command: RunCommand): Promise<number> {
   await writeReport(out, report)
   console.log(summarise(report))
   console.log(`report written to ${out}`)
+  if (report.evidence) {
+    console.log(
+      `evidence bundle written to ${report.evidence.dir} (${report.evidence.files.length} files and manifest.json)`,
+    )
+  }
   if (driverOut && recordTo) {
     let source = ''
     try {

@@ -64,12 +64,24 @@ export async function loadDriver(driverPath: string): Promise<Driver> {
   return mod.default as Driver
 }
 
-export function driverContext(page: Page, log: (line: string) => void): DriverContext {
+/** `onChoice` is called as a driver is about to click a banner inside `waitForConsentUpdate`. */
+export function driverContext(
+  page: Page,
+  log: (line: string) => void,
+  onChoice: () => void = () => {},
+): DriverContext {
   return {
     waitForEvent: (event, opts = {}) =>
       waitForGtmEvent(page, event, opts.timeoutMs ?? 10_000, opts.count ?? 1),
     waitForConsentUpdate: (click, opts = {}) =>
-      waitForConsentUpdate(page, click, opts.timeoutMs ?? 10_000),
+      waitForConsentUpdate(
+        page,
+        () => {
+          onChoice()
+          return click()
+        },
+        opts.timeoutMs ?? 10_000,
+      ),
     log,
   }
 }
@@ -79,9 +91,10 @@ export async function runDriver(
   driverPath: string,
   page: Page,
   log: (line: string) => void,
+  onChoice?: () => void,
 ): Promise<void> {
   try {
-    await driver(page, driverContext(page, log))
+    await driver(page, driverContext(page, log, onChoice))
   } catch (err) {
     if (err instanceof DriverError) throw err
     throw new DriverError(driverPath, err instanceof Error ? err.message : String(err), {

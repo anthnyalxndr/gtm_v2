@@ -7,4 +7,5 @@ export {
   type EvidenceManifest,
   type EvidenceOptions,
   type EvidenceRecorder,
+  type OmittedVideo,
 } from './bundle'

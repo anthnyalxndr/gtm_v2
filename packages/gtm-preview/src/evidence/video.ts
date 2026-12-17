@@ -3,6 +3,9 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 const SEGMENT_ID = Buffer.from([0x18, 0x53, 0x80, 0x67])
 
+/** A recording that was still unfinished, or had no file at all, when the wait ran out. */
+export class IncompleteVideoError extends Error {}
+
 /**
  * Wait until a recorded video is complete. Closing the browser rather than the context, or a
  * crash, leaves ffmpeg writing after Playwright reports everything closed, and Playwright then
@@ -12,7 +15,7 @@ export async function waitForVideo(path: string, timeoutMs = 30_000): Promise<vo
   const deadline = Date.now() + timeoutMs
   while (!(await isComplete(path))) {
     if (Date.now() >= deadline) {
-      throw new Error(
+      throw new IncompleteVideoError(
         `video ${path} is not complete. Close the browser context and call finish() again, or delete the file if its recording was cut off`,
       )
     }

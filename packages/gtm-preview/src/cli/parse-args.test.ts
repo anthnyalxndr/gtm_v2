@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseArgs } from './parse-args'
+import { parseArgs, usage } from './parse-args'
 
 describe('parseArgs', () => {
   it('returns help when no command is given', () => {
@@ -77,6 +77,22 @@ describe('parseArgs', () => {
       includeAuth: true,
     })
     expect(() => parseArgs(['run', 's.json', '--raw'])).toThrow('--raw requires a value')
+  })
+
+  it('parses --evidence on run, and documents it', () => {
+    expect(parseArgs(['run', 's.json', '--evidence', 'evidence/accept'])).toMatchObject({
+      kind: 'run',
+      evidenceDir: 'evidence/accept',
+    })
+    expect(parseArgs(['run', 's.json'])).toMatchObject({ evidenceDir: undefined })
+    expect(() => parseArgs(['run', 's.json', '--evidence'])).toThrow('--evidence requires a value')
+    expect(usage()).toContain('--evidence <dir>')
+  })
+
+  it('refuses --evidence on record, where the person ends the session', () => {
+    expect(() => parseArgs(['record', 's.json', '--evidence', 'e'])).toThrow(
+      '--evidence works with run only',
+    )
   })
 
   it('parses --driver-out', () => {

@@ -1,5 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { EvidenceManifest } from '../src/evidence'
 import { buildReport } from '../src/report/parse-records'
+import { SessionReportSchema } from '../src/report/types'
+import { serialiseReport } from '../src/report/write'
 import { parseScenario, resolveScenario, runnableFromEnv } from '../src/scenario/schema'
 import { runSession } from '../src/session/run-session'
 import { startFixtureSite, type FixtureSite } from './fixtures/site/server'
@@ -320,6 +326,141 @@ describe.skipIf(!enabled)('consent paths on a Cookiebot banner (needs GTM_AUTH_W
     const source = await readFile(recordTo, 'utf8')
     expect(source).toContain("getByRole('button', { name: 'Call to action' }).click()")
     expect(source).not.toMatch(/Allow all|Cybot/)
+  }, 60_000)
+})
+
+describe.skipIf(!enabled)('a run with an evidence directory (needs GTM_AUTH_WNX8FFXW)', () => {
+  let site: FixtureSite
+  beforeAll(async () => {
+    site = await startFixtureSite(CONTAINER)
+  })
+  afterAll(() => site.close())
+  let dir: string
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'gtm-preview-run-evidence-'))
+  })
+  afterEach(() => rm(dir, { recursive: true, force: true }))
+
+  const startUrl = () => site.baseUrl + '/cookiebot.html'
+  const runnable = (
+    scenario: Record<string, unknown>,
+    env: Record<string, string | undefined> = process.env,
+  ) =>
+    runnableFromEnv(
+      resolveScenario(
+        parseScenario({
+          name: 'evidence',
+          startUrl: startUrl(),
+          container: { id: CONTAINER, environment: 2, authCodeEnv: AUTH_ENV },
+          settleMs: 500,
+          ...scenario,
+        }),
+        env,
+        new URL('.', import.meta.url).pathname,
+      ),
+    )
+  const reportOf = (raw: Awaited<ReturnType<typeof runSession>>) =>
+    buildReport(raw, {
+      scenario: { name: 'evidence', startUrl: startUrl() },
+      container: { id: CONTAINER, environment: 2 },
+      hitPolicy: 'dry',
+    })
+  const readManifest = async () =>
+    JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as EvidenceManifest
+  /** File names without the timestamp, and every video as one name. */
+  const kinds = (files: { path: string }[]) =>
+    files
+      .map(({ path }) =>
+        path.endsWith('.webm') ? 'video' : path.replace(/^\d{8}T\d{6}\.\d{3}Z-/, ''),
+      )
+      .sort()
+  const submit = { kind: 'push', data: { event: 'form_submit', form_id: 'contact' } }
+
+  it('captures three phases when a consent driver runs, and tells hits apart by the click', async () => {
+    const raw = await runSession(
+      runnable({
+        consent: { path: 'accept', driver: './fixtures/drivers/hit-then-accept.mjs' },
+        steps: [submit, { kind: 'waitForEvent', event: 'form_submit', count: 3 }],
+        settleMs: 1500,
+      }),
+      { evidenceDir: dir },
+    )
+    expect(raw.errors).toEqual([])
+    const manifest = await readManifest()
+    expect(kinds(manifest.files)).toEqual([
+      'after-consent.cookies.json',
+      'after-consent.png',
+      'before-consent.cookies.json',
+      'before-consent.png',
+      'end.cookies.json',
+      'end.png',
+      'video',
+    ])
+    expect(manifest.omitted).toEqual([])
+    expect(manifest.label).toBe('evidence, consent path accept')
+    expect((await readdir(dir)).sort()).toEqual(
+      [...manifest.files.map((f) => f.path), 'manifest.json'].sort(),
+    )
+
+    const report = SessionReportSchema.parse(JSON.parse(serialiseReport(reportOf(raw))))
+    expect(report.evidence).toMatchObject({ dir, files: manifest.files, omitted: [] })
+    const phases = ['before-consent', 'after-consent', 'end'] as const
+    for (const phase of phases) {
+      const file = manifest.files.find((f) => f.path.endsWith(`-${phase}.cookies.json`))!
+      expect(report.evidence!.cookies[phase]).toEqual(
+        JSON.parse(await readFile(join(dir, file.path), 'utf8')),
+      )
+    }
+    const submits = report.hits.filter((h) => h.eventName === 'form_submit')
+    expect([...new Set(submits.map((h) => h.phase))]).toEqual(phases)
+    expect(report.hits.every((h) => h.phase !== undefined)).toBe(true)
+  }, 60_000)
+
+  it.each(['none', 'gpc'])(
+    'captures no after-consent phase under path %s',
+    async (path) => {
+      const raw = await runSession(runnable({ consent: { path } }), { evidenceDir: dir })
+      expect(raw.errors).toEqual([])
+      expect(kinds((await readManifest()).files)).toEqual([
+        'before-consent.cookies.json',
+        'before-consent.png',
+        'end.cookies.json',
+        'end.png',
+        'video',
+      ])
+      expect(Object.keys(reportOf(raw).evidence!.cookies)).toEqual(['before-consent', 'end'])
+    },
+    60_000,
+  )
+
+  it('leaves a manifest for what it captured when the flow driver fails', async () => {
+    await expect(
+      runSession(runnable({ driver: './fixtures/drivers/throws.mjs' }), { evidenceDir: dir }),
+    ).rejects.toThrow(/throws\.mjs: boom from the driver/)
+    expect(kinds((await readManifest()).files)).toEqual([
+      'before-consent.cookies.json',
+      'before-consent.png',
+      'video',
+    ])
+  }, 60_000)
+
+  it('leaves the directory empty when the code is rejected, so the CLI can retry into it', async () => {
+    const scenario = runnable(
+      { container: { id: CONTAINER, environment: 2, authCodeEnv: 'GTM_AUTH_BAD' } },
+      { GTM_AUTH_BAD: 'not-a-real-code' },
+    )
+    await expect(runSession(scenario, { evidenceDir: dir })).rejects.toThrow(/HTTP 403/)
+    expect(await readdir(dir)).toEqual([])
+  }, 60_000)
+
+  it('reports neither evidence nor phases without the directory', async () => {
+    const raw = await runSession(runnable({ steps: [submit], settleMs: 1500 }))
+    expect(raw).not.toHaveProperty('evidence')
+    expect(raw).not.toHaveProperty('phases')
+    const written = JSON.parse(serialiseReport(reportOf(raw))) as { hits: object[] }
+    expect(written).not.toHaveProperty('evidence')
+    expect(written.hits.length).toBeGreaterThan(0)
+    for (const hit of written.hits) expect(hit).not.toHaveProperty('phase')
   }, 60_000)
 })
 

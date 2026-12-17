@@ -1,0 +1,694 @@
+{
+  "consent": {
+    "gpc": false,
+    "path": "none"
+  },
+  "container": {
+    "debugBuildLoaded": true,
+    "environment": 2,
+    "id": "GTM-WNX8FFXW",
+    "product": "GTM",
+    "protocolVersion": "2"
+  },
+  "containers": [
+    {
+      "id": "GTM-WNX8FFXW",
+      "product": "GTM",
+      "protocolVersion": "2"
+    }
+  ],
+  "dataLayerPushes": [
+    {
+      "at": 1789837682262,
+      "pageUrl": "http://127.0.0.1:4173/",
+      "value": {
+        "event": "pre_snippet",
+        "fixture": true
+      }
+    },
+    {
+      "at": 1789837682263,
+      "pageUrl": "http://127.0.0.1:4173/",
+      "value": {
+        "event": "gtm.js",
+        "gtm.start": 1789837682263
+      }
+    },
+    {
+      "at": 1789837687772,
+      "pageUrl": "http://127.0.0.1:4173/",
+      "value": {
+        "event": "gtm.dom"
+      }
+    },
+    {
+      "at": 1789837688250,
+      "pageUrl": "http://127.0.0.1:4173/",
+      "value": {
+        "event": "gtm.load"
+      }
+    },
+    {
+      "at": 1789837688305,
+      "pageUrl": "http://127.0.0.1:4173/",
+      "value": {
+        "event": "cta_click",
+        "label": "hero"
+      }
+    },
+    {
+      "at": 1789837688389,
+      "pageUrl": "http://127.0.0.1:4173/",
+      "value": {
+        "email_domain": "example.com",
+        "event": "form_submit",
+        "form_id": "contact"
+      }
+    }
+  ],
+  "errors": [],
+  "events": [
+    {
+      "at": 1789837687766,
+      "consent": {
+        "ad_personalization": true,
+        "ad_storage": true,
+        "ad_user_data": true,
+        "analytics_storage": true
+      },
+      "container": "GTM-WNX8FFXW",
+      "eventId": 1,
+      "eventName": "gtm.init_consent",
+      "groupId": "975148875690806",
+      "hits": [],
+      "message": {
+        "event": "gtm.init_consent",
+        "gtm.uniqueEventId": 1
+      },
+      "mismatches": [],
+      "pageUrl": "http://127.0.0.1:4173/",
+      "tags": [],
+      "triggers": [
+        {
+          "blockingTags": [],
+          "firingTags": [
+            0
+          ],
+          "name": "Custom Event - form_submit",
+          "pass": false,
+          "predicates": [
+            {
+              "function": "eq",
+              "left": "gtm.init_consent",
+              "pass": false,
+              "right": "form_submit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": 1789837687768,
+      "consent": {
+        "ad_personalization": true,
+        "ad_storage": true,
+        "ad_user_data": true,
+        "analytics_storage": true
+      },
+      "container": "GTM-WNX8FFXW",
+      "eventId": 2,
+      "eventName": "gtm.init",
+      "groupId": "975148875690806",
+      "hits": [],
+      "message": {
+        "event": "gtm.init",
+        "gtm.uniqueEventId": 2
+      },
+      "mismatches": [],
+      "pageUrl": "http://127.0.0.1:4173/",
+      "tags": [],
+      "triggers": [
+        {
+          "blockingTags": [],
+          "firingTags": [
+            0
+          ],
+          "name": "Custom Event - form_submit",
+          "pass": false,
+          "predicates": [
+            {
+              "function": "eq",
+              "left": "gtm.init",
+              "pass": false,
+              "right": "form_submit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": 1789837687771,
+      "consent": {
+        "ad_personalization": true,
+        "ad_storage": true,
+        "ad_user_data": true,
+        "analytics_storage": true
+      },
+      "container": "GTM-WNX8FFXW",
+      "eventId": 3,
+      "eventName": "pre_snippet",
+      "groupId": "975148875690806",
+      "hits": [],
+      "message": {
+        "event": "pre_snippet",
+        "fixture": true,
+        "gtm.uniqueEventId": 3
+      },
+      "mismatches": [],
+      "pageUrl": "http://127.0.0.1:4173/",
+      "tags": [],
+      "triggers": [
+        {
+          "blockingTags": [],
+          "firingTags": [
+            0
+          ],
+          "name": "Custom Event - form_submit",
+          "pass": false,
+          "predicates": [
+            {
+              "function": "eq",
+              "left": "pre_snippet",
+              "pass": false,
+              "right": "form_submit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": 1789837687771,
+      "consent": {
+        "ad_personalization": true,
+        "ad_storage": true,
+        "ad_user_data": true,
+        "analytics_storage": true
+      },
+      "container": "GTM-WNX8FFXW",
+      "eventId": 4,
+      "eventName": "gtm.js",
+      "groupId": "975148875690806",
+      "hits": [],
+      "message": {
+        "event": "gtm.js",
+        "gtm.start": 1789837682263,
+        "gtm.uniqueEventId": 4
+      },
+      "mismatches": [],
+      "pageUrl": "http://127.0.0.1:4173/",
+      "tags": [],
+      "triggers": [
+        {
+          "blockingTags": [],
+          "firingTags": [
+            0
+          ],
+          "name": "Custom Event - form_submit",
+          "pass": false,
+          "predicates": [
+            {
+              "function": "eq",
+              "left": "gtm.js",
+              "pass": false,
+              "right": "form_submit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": 1789837687772,
+      "consent": {
+        "ad_personalization": true,
+        "ad_storage": true,
+        "ad_user_data": true,
+        "analytics_storage": true
+      },
+      "container": "GTM-WNX8FFXW",
+      "eventId": 5,
+      "eventName": "gtm.dom",
+      "groupId": "975148875690806",
+      "hits": [],
+      "message": {
+        "event": "gtm.dom",
+        "gtm.uniqueEventId": 5
+      },
+      "mismatches": [],
+      "pageUrl": "http://127.0.0.1:4173/",
+      "tags": [],
+      "triggers": [
+        {
+          "blockingTags": [],
+          "firingTags": [
+            0
+          ],
+          "name": "Custom Event - form_submit",
+          "pass": false,
+          "predicates": [
+            {
+              "function": "eq",
+              "left": "gtm.dom",
+              "pass": false,
+              "right": "form_submit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": 1789837688251,
+      "consent": {
+        "ad_personalization": true,
+        "ad_storage": true,
+        "ad_user_data": true,
+        "analytics_storage": true
+      },
+      "container": "GTM-WNX8FFXW",
+      "eventId": 6,
+      "eventName": "gtm.load",
+      "groupId": "975148875690806",
+      "hits": [],
+      "message": {
+        "event": "gtm.load",
+        "gtm.uniqueEventId": 6
+      },
+      "mismatches": [],
+      "pageUrl": "http://127.0.0.1:4173/",
+      "tags": [],
+      "triggers": [
+        {
+          "blockingTags": [],
+          "firingTags": [
+            0
+          ],
+          "name": "Custom Event - form_submit",
+          "pass": false,
+          "predicates": [
+            {
+              "function": "eq",
+              "left": "gtm.load",
+              "pass": false,
+              "right": "form_submit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": 1789837688306,
+      "consent": {
+        "ad_personalization": true,
+        "ad_storage": true,
+        "ad_user_data": true,
+        "analytics_storage": true
+      },
+      "container": "GTM-WNX8FFXW",
+      "eventId": 7,
+      "eventName": "cta_click",
+      "groupId": "975148875690806",
+      "hits": [],
+      "message": {
+        "event": "cta_click",
+        "gtm.uniqueEventId": 7,
+        "label": "hero"
+      },
+      "mismatches": [],
+      "pageUrl": "http://127.0.0.1:4173/",
+      "tags": [],
+      "triggers": [
+        {
+          "blockingTags": [],
+          "firingTags": [
+            0
+          ],
+          "name": "Custom Event - form_submit",
+          "pass": false,
+          "predicates": [
+            {
+              "function": "eq",
+              "left": "cta_click",
+              "pass": false,
+              "right": "form_submit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": 1789837688389,
+      "consent": {
+        "ad_personalization": true,
+        "ad_storage": true,
+        "ad_user_data": true,
+        "analytics_storage": true
+      },
+      "container": "GTM-WNX8FFXW",
+      "eventId": 8,
+      "eventName": "form_submit",
+      "groupId": "975148875690806",
+      "hits": [
+        {
+          "at": 1789837688883,
+          "attributedBy": "time",
+          "container": "GTM-WNX8FFXW",
+          "eventId": 8,
+          "eventName": "form_submit",
+          "groupId": "975148875690806",
+          "host": "www.google-analytics.com",
+          "outcome": "aborted",
+          "params": {
+            "_fv": "1",
+            "_nsi": "1",
+            "_p": "1789837682263",
+            "_s": "1",
+            "_ss": "1",
+            "cid": "1685994658.1789837689",
+            "dl": "http://127.0.0.1/",
+            "dma": "0",
+            "dt": "Fixture home",
+            "en": "form_submit",
+            "frm": "0",
+            "gcd": "13l3l3l3l1l1",
+            "gtm": "45je69g1h1z89241202947za20gzb9241202947zd9241202947xf1",
+            "npa": "0",
+            "pscdl": "noapi",
+            "rcb": "9",
+            "sct": "1",
+            "seg": "0",
+            "sid": "1789837688",
+            "sr": "1280x720",
+            "tag_exp": "115616986~115938466~115938469~118897920~118897930~120385423~120469145~120469153",
+            "tfd": "6641",
+            "tid": "G-PLACEHOLDER",
+            "uaa": "arm",
+            "uab": "64",
+            "uafvl": "HeadlessChrome;153.0.8010.12|Not_A%20Brand;8.0.0.0|Chromium;153.0.8010.12",
+            "uam": "",
+            "uamb": "0",
+            "uap": "macOS",
+            "uapv": "15.7.4",
+            "uaw": "0",
+            "ul": "en-us",
+            "v": "2"
+          },
+          "path": "/g/collect",
+          "vendor": "ga4"
+        },
+        {
+          "at": 1789837688885,
+          "attributedBy": "time",
+          "container": "GTM-WNX8FFXW",
+          "eventId": 8,
+          "eventName": "form_submit",
+          "groupId": "975148875690806",
+          "host": "www.google.com",
+          "outcome": "aborted",
+          "params": {
+            "_fv": "1",
+            "_nsi": "1",
+            "_p": "1789837682263",
+            "_s": "1",
+            "_ss": "1",
+            "cid": "1685994658.1789837689",
+            "dl": "http://127.0.0.1/",
+            "dma": "0",
+            "dt": "Fixture home",
+            "en": "form_submit",
+            "frm": "0",
+            "gaf": "1",
+            "gcd": "13l3l3l3l1l1",
+            "gtm": "45je69g1h1z89241202947za20gzb9241202947zd9241202947xf1",
+            "npa": "0",
+            "pscdl": "noapi",
+            "rcb": "9",
+            "sct": "1",
+            "seg": "0",
+            "sid": "1789837688",
+            "sr": "1280x720",
+            "tag_exp": "115616986~115938466~115938469~118897920~118897930~120385423~120469145~120469153",
+            "tfd": "6641",
+            "tid": "G-PLACEHOLDER",
+            "uaa": "arm",
+            "uab": "64",
+            "uafvl": "HeadlessChrome;153.0.8010.12|Not_A%20Brand;8.0.0.0|Chromium;153.0.8010.12",
+            "uam": "",
+            "uamb": "0",
+            "uap": "macOS",
+            "uapv": "15.7.4",
+            "uaw": "0",
+            "ul": "en-us",
+            "v": "2"
+          },
+          "path": "/g/collect",
+          "vendor": "ga4"
+        }
+      ],
+      "message": {
+        "email_domain": "example.com",
+        "event": "form_submit",
+        "form_id": "contact",
+        "gtm.uniqueEventId": 8
+      },
+      "mismatches": [],
+      "pageUrl": "http://127.0.0.1:4173/",
+      "tags": [
+        {
+          "decision": "execute",
+          "name": "GA4 - form_submit",
+          "params": {
+            "demoV2": false,
+            "enableEuid": true,
+            "enableUserProperties": true,
+            "eventName": "form_submit",
+            "measurementIdOverride": "G-PLACEHOLDER",
+            "migratedToV2": true,
+            "tag_id": 6
+          },
+          "status": "execute_succeeded",
+          "type": "gaawe"
+        }
+      ],
+      "triggers": [
+        {
+          "blockingTags": [],
+          "firingTags": [
+            0
+          ],
+          "name": "Custom Event - form_submit",
+          "pass": true,
+          "predicates": [
+            {
+              "function": "eq",
+              "left": "form_submit",
+              "pass": true,
+              "right": "form_submit"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "generatedAt": "2026-09-19T12:00:00.000Z",
+  "hitPolicy": "dry",
+  "hits": [
+    {
+      "at": 1789837682270,
+      "eventName": "fixture_ping",
+      "host": "www.google-analytics.com",
+      "outcome": "aborted",
+      "params": {
+        "en": "fixture_ping",
+        "tid": "G-FIXTURE",
+        "v": "2"
+      },
+      "path": "/g/collect",
+      "vendor": "ga4"
+    },
+    {
+      "at": 1789837682271,
+      "host": "googleads.g.doubleclick.net",
+      "outcome": "aborted",
+      "params": {
+        "fixture": "1"
+      },
+      "path": "/pagead/viewthroughconversion/000000000/",
+      "vendor": "google_ads"
+    },
+    {
+      "at": 1789837682271,
+      "host": "fls.doubleclick.net",
+      "outcome": "aborted",
+      "params": {},
+      "path": "/activityi;src=0;type=fixture;ord=1",
+      "vendor": "floodlight"
+    },
+    {
+      "at": 1789837688883,
+      "attributedBy": "time",
+      "container": "GTM-WNX8FFXW",
+      "eventId": 8,
+      "eventName": "form_submit",
+      "groupId": "975148875690806",
+      "host": "www.google-analytics.com",
+      "outcome": "aborted",
+      "params": {
+        "_fv": "1",
+        "_nsi": "1",
+        "_p": "1789837682263",
+        "_s": "1",
+        "_ss": "1",
+        "cid": "1685994658.1789837689",
+        "dl": "http://127.0.0.1/",
+        "dma": "0",
+        "dt": "Fixture home",
+        "en": "form_submit",
+        "frm": "0",
+        "gcd": "13l3l3l3l1l1",
+        "gtm": "45je69g1h1z89241202947za20gzb9241202947zd9241202947xf1",
+        "npa": "0",
+        "pscdl": "noapi",
+        "rcb": "9",
+        "sct": "1",
+        "seg": "0",
+        "sid": "1789837688",
+        "sr": "1280x720",
+        "tag_exp": "115616986~115938466~115938469~118897920~118897930~120385423~120469145~120469153",
+        "tfd": "6641",
+        "tid": "G-PLACEHOLDER",
+        "uaa": "arm",
+        "uab": "64",
+        "uafvl": "HeadlessChrome;153.0.8010.12|Not_A%20Brand;8.0.0.0|Chromium;153.0.8010.12",
+        "uam": "",
+        "uamb": "0",
+        "uap": "macOS",
+        "uapv": "15.7.4",
+        "uaw": "0",
+        "ul": "en-us",
+        "v": "2"
+      },
+      "path": "/g/collect",
+      "vendor": "ga4"
+    },
+    {
+      "at": 1789837688885,
+      "attributedBy": "time",
+      "container": "GTM-WNX8FFXW",
+      "eventId": 8,
+      "eventName": "form_submit",
+      "groupId": "975148875690806",
+      "host": "www.google.com",
+      "outcome": "aborted",
+      "params": {
+        "_fv": "1",
+        "_nsi": "1",
+        "_p": "1789837682263",
+        "_s": "1",
+        "_ss": "1",
+        "cid": "1685994658.1789837689",
+        "dl": "http://127.0.0.1/",
+        "dma": "0",
+        "dt": "Fixture home",
+        "en": "form_submit",
+        "frm": "0",
+        "gaf": "1",
+        "gcd": "13l3l3l3l1l1",
+        "gtm": "45je69g1h1z89241202947za20gzb9241202947zd9241202947xf1",
+        "npa": "0",
+        "pscdl": "noapi",
+        "rcb": "9",
+        "sct": "1",
+        "seg": "0",
+        "sid": "1789837688",
+        "sr": "1280x720",
+        "tag_exp": "115616986~115938466~115938469~118897920~118897930~120385423~120469145~120469153",
+        "tfd": "6641",
+        "tid": "G-PLACEHOLDER",
+        "uaa": "arm",
+        "uab": "64",
+        "uafvl": "HeadlessChrome;153.0.8010.12|Not_A%20Brand;8.0.0.0|Chromium;153.0.8010.12",
+        "uam": "",
+        "uamb": "0",
+        "uap": "macOS",
+        "uapv": "15.7.4",
+        "uaw": "0",
+        "ul": "en-us",
+        "v": "2"
+      },
+      "path": "/g/collect",
+      "vendor": "ga4"
+    }
+  ],
+  "scenario": {
+    "name": "example-fixture",
+    "startUrl": "http://127.0.0.1:4173/"
+  },
+  "summary": {
+    "events": 8,
+    "hitsAttempted": 5,
+    "hitsSent": 0,
+    "mismatches": 3,
+    "tagsBlocked": 0,
+    "tagsExecuted": 1,
+    "tagsFailed": 0
+  },
+  "tags": [
+    {
+      "index": 0,
+      "name": "GA4 - form_submit",
+      "type": "gaawe"
+    }
+  ],
+  "triggers": [
+    {
+      "blockingTags": [],
+      "firingTags": [
+        0
+      ],
+      "name": "Custom Event - form_submit"
+    }
+  ],
+  "unattributedHits": [
+    {
+      "at": 1789837682270,
+      "eventName": "fixture_ping",
+      "host": "www.google-analytics.com",
+      "outcome": "aborted",
+      "params": {
+        "en": "fixture_ping",
+        "tid": "G-FIXTURE",
+        "v": "2"
+      },
+      "path": "/g/collect",
+      "vendor": "ga4"
+    },
+    {
+      "at": 1789837682271,
+      "host": "googleads.g.doubleclick.net",
+      "outcome": "aborted",
+      "params": {
+        "fixture": "1"
+      },
+      "path": "/pagead/viewthroughconversion/000000000/",
+      "vendor": "google_ads"
+    },
+    {
+      "at": 1789837682271,
+      "host": "fls.doubleclick.net",
+      "outcome": "aborted",
+      "params": {},
+      "path": "/activityi;src=0;type=fixture;ord=1",
+      "vendor": "floodlight"
+    }
+  ],
+  "version": 1
+}

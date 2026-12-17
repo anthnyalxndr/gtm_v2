@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { join, relative, resolve, sep } from 'node:path'
 import type { Browser, BrowserContext, BrowserContextOptions, Cookie, Page } from 'playwright'
 import { registrableDomain } from './registrable-domain'
-import { waitForVideo } from './video'
+import { IncompleteVideoError, waitForVideo } from './video'
 
 const MANIFEST = 'manifest.json'
 
@@ -44,14 +44,23 @@ export interface EvidenceFile {
   sha256: string
 }
 
+/** A recording that should be in the bundle and is not. */
+export interface OmittedVideo {
+  /** Relative to the bundle directory, as in `EvidenceFile`. */
+  path: string
+  reason: string
+}
+
 export interface EvidenceManifest {
   /** When the bundle was started, so no file in it is older. */
   createdAt: string
   label: string
   playwrightVersion: string
   chromiumVersion: string
-  /** Every file in the bundle except the manifest itself. */
+  /** Every file in the bundle except the manifest itself and any file `omitted` names. */
   files: EvidenceFile[]
+  /** Empty when every recording is in the bundle. */
+  omitted: OmittedVideo[]
 }
 
 export interface EvidenceRecorder {
@@ -62,8 +71,12 @@ export interface EvidenceRecorder {
   /**
    * Wait for the videos to be complete, hash every file and write the manifest. The contexts
    * must be closed first, by closing them or the browser.
+   *
+   * A video that is not complete in time is an error. Delete the file and call this again to
+   * finish without it, or pass `omitIncomplete` to finish without it at once and keep the file.
+   * Either way the manifest names it under `omitted`.
    */
-  finish(): Promise<EvidenceManifest>
+  finish(opts?: { omitIncomplete?: boolean }): Promise<EvidenceManifest>
 }
 
 /** `newContext` options that record a video of every page into the bundle directory. */
@@ -83,6 +96,10 @@ export async function startEvidence({
   const createdAt = new Date().toISOString()
   const contexts = new Set<BrowserContext>()
   const pages = new Set<Page>()
+  // Absolute paths of every video the bundle should hold, kept from one finish() to the next.
+  const expected = new Set<string>()
+  const incomplete = new Map<string, 'cut off' | 'no file'>()
+  let attempted = false
   let finished = false
 
   const assertOpen = () => {
@@ -122,30 +139,63 @@ export async function startEvidence({
       return file
     },
 
-    async finish() {
+    async finish({ omitIncomplete = false } = {}) {
       assertOpen()
       if ([...contexts].some((context) => !context.isClosed())) {
         throw new Error('close the browser context before finish(): its video is still recording')
       }
       // Captured pages name their videos, which may not be on disk yet; the directory has the rest.
-      const expected = await Promise.all([...pages].map((page) => page.video()?.path()))
-      // A retry goes by the directory alone, so a cut-off video can be deleted and left out.
-      pages.clear()
-      const found = (await listFiles(dir)).map((path) => resolve(dir, path))
-      const videos = [...expected, ...found].filter((path) => path?.endsWith('.webm'))
-      await Promise.all([...new Set(videos)].map((path) => waitForVideo(path!)))
+      for (const page of pages) {
+        const path = await page.video()?.path()
+        if (path) expected.add(resolve(path))
+      }
+      const present = await listVideos(dir)
+      for (const path of present) expected.add(path)
+      // A retry waits only for what is on disk, so a cut-off video can be deleted and left out.
+      const results = await Promise.allSettled(
+        (attempted ? present : [...expected]).map(async (path) => {
+          try {
+            await waitForVideo(path)
+            incomplete.delete(path)
+          } catch (err) {
+            if (!(err instanceof IncompleteVideoError)) throw err
+            incomplete.set(path, (await listVideos(dir)).includes(path) ? 'cut off' : 'no file')
+            if (!omitIncomplete) throw err
+          }
+        }),
+      )
+      attempted = true
+      for (const result of results) if (result.status === 'rejected') throw result.reason
+
+      const onDisk = new Set(await listVideos(dir))
+      const omitted = [...expected]
+        .filter((path) => incomplete.has(path) || !onDisk.has(path))
+        .map((path) => ({
+          path: bundlePath(dir, path),
+          reason: omissionReason(incomplete.get(path), onDisk.has(path)),
+        }))
+        .sort((a, b) => a.path.localeCompare(b.path))
       const manifest: EvidenceManifest = {
         createdAt,
         label,
         playwrightVersion: playwrightVersion(),
         chromiumVersion: browser.version(),
-        files: await hashFiles(dir),
+        files: await hashFiles(dir, new Set(omitted.map((video) => video.path))),
+        omitted,
       }
       await writeNew(join(dir, MANIFEST), toJson(manifest))
       finished = true
       return manifest
     },
   }
+}
+
+function omissionReason(state: 'cut off' | 'no file' | undefined, onDisk: boolean): string {
+  if (state === 'no file') return 'no file was written for this recording'
+  if (!state) return 'the file was deleted before the manifest was written'
+  return onDisk
+    ? 'the recording was cut off, so the file in this directory is incomplete and was not hashed'
+    : 'the recording was cut off and its incomplete file was deleted'
 }
 
 function describeCookie(cookie: Cookie, site: string): CookieEvidence {
@@ -166,13 +216,25 @@ async function listFiles(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { recursive: true, withFileTypes: true })
   return entries
     .filter((entry) => entry.isFile())
-    .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join('/'))
+    .map((entry) => bundlePath(dir, join(entry.parentPath, entry.name)))
     .sort()
 }
 
-async function hashFiles(dir: string): Promise<EvidenceFile[]> {
+function bundlePath(dir: string, path: string): string {
+  return relative(dir, path).split(sep).join('/')
+}
+
+/** Absolute paths of the videos on disk. */
+async function listVideos(dir: string): Promise<string[]> {
+  return (await listFiles(dir))
+    .filter((path) => path.endsWith('.webm'))
+    .map((path) => resolve(dir, path))
+}
+
+async function hashFiles(dir: string, leaveOut: ReadonlySet<string>): Promise<EvidenceFile[]> {
+  const paths = (await listFiles(dir)).filter((path) => !leaveOut.has(path))
   return Promise.all(
-    (await listFiles(dir)).map(async (path) => {
+    paths.map(async (path) => {
       const body = await readFile(join(dir, path))
       return { path, bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') }
     }),

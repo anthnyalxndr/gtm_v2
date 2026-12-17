@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import raw from './fixtures/test-container-session.json'
 import { buildReport, resolvedParams, type RawSession } from './parse-records'
-import { SessionReportSchema } from './types'
+import { SessionReportSchema, type SessionEvidence } from './types'
+import { serialiseReport } from './write'
 
 const meta = {
   scenario: { name: 'example-fixture', startUrl: 'http://127.0.0.1:4173/' },
@@ -156,6 +158,74 @@ describe('the consent path a session exercised (issue 84)', () => {
     expect(SessionReportSchema.parse(written).consent).toEqual({ path: 'none', gpc: false })
     delete written.consent
     expect(SessionReportSchema.parse(written).version).toBe(1)
+  })
+})
+
+describe('the evidence a session captured (issue 86)', () => {
+  const session = raw as unknown as RawSession
+  const times = session.hits.map((h) => h.at)
+  const evidence: SessionEvidence = {
+    dir: 'evidence/accept',
+    files: [{ path: 'a.png', bytes: 3, sha256: 'ab' }],
+    omitted: [],
+    cookies: {
+      end: {
+        capturedAt: '2026-12-16T20:00:00.000Z',
+        pageUrl: 'http://127.0.0.1:4173/',
+        registrableDomain: '127.0.0.1',
+        cookies: [],
+      },
+    },
+  }
+
+  it('serialises a session without evidence byte for byte as before the fields existed', () => {
+    // Written by the code as it stood before issue 86.
+    const golden = readFileSync(
+      new URL('./fixtures/test-container-report.json', import.meta.url),
+      'utf8',
+    )
+    expect(serialiseReport(report)).toBe(golden)
+  })
+
+  it('gives every hit the phase whose window holds it, the boundary belonging to the earlier one', () => {
+    const [first, ...rest] = [...new Set(times)].sort((a, b) => a - b)
+    const second = rest[0]!
+    expect(rest.length).toBeGreaterThan(1)
+    const phased = buildReport(
+      {
+        ...session,
+        phases: [
+          { phase: 'before-consent', until: first! },
+          { phase: 'after-consent', until: second },
+          { phase: 'end' },
+        ],
+      },
+      meta,
+    )
+    const expected = (at: number) =>
+      at === first ? 'before-consent' : at === second ? 'after-consent' : 'end'
+    expect(phased.hits.map((h) => h.phase)).toEqual(times.map(expected))
+    // The copies filed under events and under "unattributed" say the same.
+    const filed = [...phased.events.flatMap((e) => e.hits), ...phased.unattributedHits]
+    expect(filed.length).toBeGreaterThan(0)
+    for (const hit of filed) expect(hit.phase).toBe(expected(hit.at))
+  })
+
+  it('carries the evidence, stays version 1 and survives a write and a parse', () => {
+    const built = buildReport(
+      { ...session, evidence, phases: [{ phase: 'before-consent', until: 0 }, { phase: 'end' }] },
+      meta,
+    )
+    const parsed = SessionReportSchema.parse(JSON.parse(serialiseReport(built)))
+    expect(parsed.version).toBe(1)
+    expect(parsed.evidence).toEqual(evidence)
+    expect(parsed.hits.map((h) => h.phase)).toEqual(times.map(() => 'end'))
+  })
+
+  it('refuses a phase it does not know', () => {
+    const written = JSON.parse(JSON.stringify(report)) as { hits: Record<string, unknown>[] }
+    written.hits[0]!.phase = 'later'
+    expect(SessionReportSchema.safeParse(written).success).toBe(false)
   })
 })
 

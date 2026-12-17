@@ -19,6 +19,7 @@ import {
 } from './preview-url'
 import { contextOptionsFor, gpcInitScript, sessionConsent } from './consent'
 import { loadDriver, runDriver } from './driver'
+import { startSessionEvidence, type SessionEvidenceRecorder } from './evidence'
 import { executeStep } from './steps'
 
 /** Playwright's recorder is the same private call `playwright codegen --output` uses. */
@@ -48,6 +49,12 @@ export interface RunOptions {
    * the scenario already names that driver, and a replay would click a banner that is gone.
    */
   recordTo?: string
+  /**
+   * Write an evidence bundle into this new or empty directory: a screenshot and the cookie jar
+   * at each phase, a video and a manifest. The session settles before each capture, so it takes
+   * longer than one without. Cannot be combined with `pause`.
+   */
+  evidenceDir?: string
 }
 
 export class ContainerLoadError extends Error {}
@@ -61,9 +68,24 @@ export async function runSession(
   opts: RunOptions = {},
 ): Promise<RawSession> {
   const log = opts.log ?? (() => {})
+  if (opts.evidenceDir !== undefined && opts.pause) {
+    throw new Error('evidenceDir cannot be combined with pause')
+  }
   const browser: Browser = await chromium.launch({ headless: opts.headless ?? true })
+  let evidence: SessionEvidenceRecorder | undefined
   try {
-    const context = await browser.newContext(contextOptionsFor(scenario.consent.path))
+    if (opts.evidenceDir !== undefined) {
+      evidence = await startSessionEvidence({
+        dir: opts.evidenceDir,
+        label: `${scenario.name}, consent path ${scenario.consent.path}`,
+        browser,
+      })
+    }
+    const context = await browser.newContext({
+      ...contextOptionsFor(scenario.consent.path),
+      ...evidence?.contextOptions,
+    })
+    evidence?.attach(context)
     if (scenario.consent.path === 'gpc') await context.addInitScript(gpcInitScript())
     if (opts.recordTo && !scenario.consentDriverPath) await enableRecorder(context, opts.recordTo)
     const page = await context.newPage()
@@ -190,16 +212,33 @@ export async function runSession(
       while (!statusById.has(primary) && Date.now() < until) await page.waitForTimeout(50)
     }
 
+    const settle = async () => {
+      if (scenario.settleMs > 0) await page.waitForTimeout(scenario.settleMs)
+    }
+
     log(`opening ${scenario.startUrl}`)
     await page.goto(scenario.startUrl, { waitUntil: 'load' })
     // A rejected container request (wrong or rotated code) must fail before any step runs,
     // otherwise a waitForEvent timeout would mask it.
     await waitForContainerStatus()
     failIfContainerRejected()
+    if (evidence) {
+      await settle()
+      // A rejection that arrived while settling must come before the first capture: the caller
+      // retries with a fresh code, and needs the directory empty for that.
+      failIfContainerRejected()
+      await evidence.capture('before-consent', page)
+    }
     try {
       if (consentDriver && scenario.consentDriverPath) {
         log(`consent ${scenario.consent.path}: ${scenario.consentDriverPath}`)
-        await runDriver(consentDriver, scenario.consentDriverPath, page, log)
+        await runDriver(consentDriver, scenario.consentDriverPath, page, log, () =>
+          evidence?.choiceMade(),
+        )
+        if (evidence) {
+          await settle()
+          await evidence.capture('after-consent', page)
+        }
         if (opts.recordTo) await enableRecorder(context, opts.recordTo)
       }
       if (driver && scenario.driverPath) {
@@ -225,8 +264,17 @@ export async function runSession(
         return redactSession()
       }
     }
-    if (scenario.settleMs > 0) await page.waitForTimeout(scenario.settleMs)
-    return redactSession()
+    await settle()
+    if (!evidence) return redactSession()
+    await evidence.capture('end', page)
+    // Taken before the context closes, so hits a page sends while unloading stay out of it, as
+    // they do without evidence.
+    const session = redactSession()
+    const { warnings, ...captured } = await evidence.finish()
+    return { ...session, errors: [...session.errors, ...warnings], ...captured }
+  } catch (err) {
+    await evidence?.abandon(log)
+    throw err
   } finally {
     await browser.close()
   }

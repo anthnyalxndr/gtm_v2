@@ -74,6 +74,21 @@ describe('ctx.waitForConsentUpdate', () => {
     )
   })
 
+  it('says when the choice is made, before the click', async () => {
+    const order: string[] = []
+    const records: unknown[] = []
+    const ctx = driverContext(
+      pageWith(records),
+      () => {},
+      () => order.push('choice'),
+    )
+    await ctx.waitForConsentUpdate(async () => {
+      order.push('click')
+      records.push(consent('update', soon()))
+    })
+    expect(order).toEqual(['choice', 'click'])
+  })
+
   it('reports a click that fails as itself', async () => {
     const ctx = driverContext(pageWith([]), () => {})
     const click = async () => {

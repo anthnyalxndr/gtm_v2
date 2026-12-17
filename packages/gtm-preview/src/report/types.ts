@@ -2,6 +2,13 @@ import { z } from 'zod'
 
 export const HitOutcomeSchema = z.enum(['aborted', 'sent', 'sent_marked_debug'])
 
+/**
+ * The parts of a session that captured evidence, each ending where its screenshot and cookie
+ * snapshot were taken, except that `before-consent` ends at the banner click when there is one.
+ */
+export const PhaseSchema = z.enum(['before-consent', 'after-consent', 'end'])
+export type Phase = z.infer<typeof PhaseSchema>
+
 export const HitSchema = z.object({
   at: z.number(),
   vendor: z.string(),
@@ -18,6 +25,8 @@ export const HitSchema = z.object({
   container: z.string().optional(),
   /** runtime: the tag runtime reported this hit itself; time: nearest earlier GTM event. */
   attributedBy: z.enum(['runtime', 'time']).optional(),
+  /** The phase the hit left in. Present when the session captured evidence. */
+  phase: PhaseSchema.optional(),
 })
 export type Hit = z.infer<typeof HitSchema>
 
@@ -100,12 +109,48 @@ export type SessionConsent = z.infer<typeof SessionConsentSchema>
 /** What a session that declared no consent path, or predates the field, reports. */
 export const NO_CONSENT_PATH: SessionConsent = { path: 'none', gpc: false }
 
+/** A cookie jar without values, as `src/evidence` writes it. */
+export const CookieSnapshotSchema = z.object({
+  capturedAt: z.string(),
+  pageUrl: z.string(),
+  registrableDomain: z.string(),
+  cookies: z.array(
+    z.object({
+      name: z.string(),
+      domain: z.string(),
+      path: z.string(),
+      expires: z.string().nullable(),
+      secure: z.boolean(),
+      sameSite: z.enum(['Strict', 'Lax', 'None']),
+      party: z.enum(['first', 'third']),
+    }),
+  ),
+})
+
+/** The evidence bundle a session wrote, as its manifest describes it. */
+export const SessionEvidenceSchema = z.object({
+  /** The directory as `--evidence` gave it. */
+  dir: z.string(),
+  files: z.array(z.object({ path: z.string(), bytes: z.number(), sha256: z.string() })),
+  /** Recordings that should be in the bundle and are not. */
+  omitted: z.array(z.object({ path: z.string(), reason: z.string() })),
+  /** The cookie jar at each phase. `after-consent` is there only when a consent driver ran. */
+  cookies: z.object({
+    'before-consent': CookieSnapshotSchema.optional(),
+    'after-consent': CookieSnapshotSchema.optional(),
+    end: CookieSnapshotSchema.optional(),
+  } satisfies Record<Phase, unknown>),
+})
+export type SessionEvidence = z.infer<typeof SessionEvidenceSchema>
+
 export const SessionReportSchema = z.object({
   version: z.literal(1),
   generatedAt: z.string(),
   scenario: z.object({ name: z.string(), startUrl: z.string() }),
   /** Always written. Optional so a report written before the field existed still parses. */
   consent: SessionConsentSchema.optional(),
+  /** Present when the run was given an evidence directory. */
+  evidence: SessionEvidenceSchema.optional(),
   container: z.object({
     id: z.string(),
     environment: z.number(),

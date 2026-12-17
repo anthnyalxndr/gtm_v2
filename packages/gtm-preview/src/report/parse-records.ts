@@ -5,9 +5,18 @@ import {
   NO_CONSENT_PATH,
   type EventReport,
   type Hit,
+  type Phase,
   type SessionConsent,
+  type SessionEvidence,
   type SessionReport,
 } from './types'
+
+/** A stretch of the session. A window starts where the one before it ends. */
+export interface PhaseWindow {
+  phase: Phase
+  /** Epoch milliseconds, inclusive. Absent on the last window. */
+  until?: number
+}
 
 export interface RawSession {
   records: RawRecord[]
@@ -17,6 +26,9 @@ export interface RawSession {
   debugBuildLoaded: boolean
   /** The consent path that ran. Absent from sessions saved before scenarios could name one. */
   consent?: SessionConsent
+  /** The evidence bundle and the phases it was captured in. Both or neither are present. */
+  evidence?: SessionEvidence
+  phases?: PhaseWindow[]
 }
 
 export interface ReportMeta {
@@ -63,6 +75,11 @@ function decisionOf(execute: unknown): EventReport['tags'][number]['decision'] {
     default:
       return 'unknown'
   }
+}
+
+/** A hit on a boundary belongs to the earlier phase, so none moves out of `before-consent`. */
+function phaseAt(windows: readonly PhaseWindow[], at: number): Phase | undefined {
+  return windows.find((w) => w.until === undefined || at <= w.until)?.phase
 }
 
 export function buildReport(raw: RawSession, meta: ReportMeta): SessionReport {
@@ -213,7 +230,7 @@ export function buildReport(raw: RawSession, meta: ReportMeta): SessionReport {
   // Attribute network hits: by the runtime's own hit record first, then by time. Events
   // from the GTM container are the ones tags are judged against, so the time fallback and
   // the per-event window for "tag without hit" both use GTM-container events only.
-  const hits = raw.hits.map((h) => ({ ...h }))
+  const hits = raw.hits.map((h) => ({ ...h, phase: phaseAt(raw.phases ?? [], h.at) }))
   const gtmEvents = events.filter((e) => e.container === meta.container.id)
   // Time fallback: the nearest earlier GTM event, unless one a moment earlier has a tag that
   // can explain the hit (tags fire asynchronously, so their hits often leave just after the
@@ -268,6 +285,7 @@ export function buildReport(raw: RawSession, meta: ReportMeta): SessionReport {
     generatedAt: (meta.generatedAt ?? new Date()).toISOString(),
     scenario: meta.scenario,
     consent: raw.consent ?? NO_CONSENT_PATH,
+    evidence: raw.evidence,
     container: {
       ...meta.container,
       product,

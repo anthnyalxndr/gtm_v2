@@ -56,6 +56,7 @@ describe('finish', () => {
         sha256: createHash('sha256').update(video).digest('hex'),
       },
     ])
+    expect(manifest.omitted).toEqual([])
   })
 
   it('records the label, the versions and when the bundle was started', async () => {
@@ -87,24 +88,68 @@ describe('finish', () => {
 describe('finish after a recording was cut off', () => {
   afterEach(() => vi.restoreAllMocks())
 
-  it('reports the video, then finishes without it once it has been deleted', async () => {
-    const video = join(dir, 'cut.webm')
+  /** A bundle holding one screenshot and expecting one video, whose wait times out at once. */
+  async function bundleWithVideo(video: string) {
     const page = {
       context: () => context,
       screenshot: async () => Buffer.from('png'),
-      video: () => ({ path: async () => video }),
+      video: () => ({ path: async () => join(dir, video) }),
     } as unknown as Page
     const context = { isClosed: () => true, pages: () => [page] }
     const evidence = await startEvidence({ dir, label: 'run', browser })
     const png = await evidence.snapshot(page, 'home')
-    await writeFile(video, webm('frames', 'unknown'))
-
-    // Each look at the clock is a minute later, so the wait times out at once.
+    // Each look at the clock is a minute later.
     let now = Date.now()
     vi.spyOn(Date, 'now').mockImplementation(() => (now += 60_000))
+    return { evidence, png }
+  }
+  const paths = (manifest: EvidenceManifest) => manifest.files.map((f) => f.path)
+
+  it('reports the video, then finishes without it once it has been deleted', async () => {
+    const { evidence, png } = await bundleWithVideo('cut.webm')
+    await writeFile(join(dir, 'cut.webm'), webm('frames', 'unknown'))
     await expect(evidence.finish()).rejects.toThrow(/cut\.webm is not complete/)
-    await rm(video)
-    expect((await evidence.finish()).files.map((f) => f.path)).toEqual([png])
+    await rm(join(dir, 'cut.webm'))
+
+    const manifest = await evidence.finish()
+    expect(paths(manifest)).toEqual([png])
+    expect(manifest.omitted).toEqual([
+      { path: 'cut.webm', reason: expect.stringMatching(/deleted/) as string },
+    ])
+    expect(await readManifest(dir)).toEqual(manifest)
+  })
+
+  it('says so when the file it expected never appeared', async () => {
+    const { evidence, png } = await bundleWithVideo('never.webm')
+    await expect(evidence.finish()).rejects.toThrow(/never\.webm is not complete/)
+
+    const manifest = await evidence.finish()
+    expect(paths(manifest)).toEqual([png])
+    expect(manifest.omitted).toEqual([
+      { path: 'never.webm', reason: expect.stringMatching(/no file/) as string },
+    ])
+  })
+
+  it('can leave the video out at once, keeping the file and saying it is incomplete', async () => {
+    const { evidence, png } = await bundleWithVideo('cut.webm')
+    await writeFile(join(dir, 'cut.webm'), webm('frames', 'unknown'))
+
+    const manifest = await evidence.finish({ omitIncomplete: true })
+    expect(paths(manifest)).toEqual([png])
+    expect(manifest.omitted).toEqual([
+      { path: 'cut.webm', reason: expect.stringMatching(/incomplete/) as string },
+    ])
+    expect(await readdir(dir)).toContain('cut.webm')
+  })
+
+  it('remembers a video it only knew from the directory', async () => {
+    const evidence = await startEvidence({ dir, label: 'run', browser })
+    await writeFile(join(dir, 'popup.webm'), webm('frames', 'unknown'))
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => (now += 60_000))
+    await expect(evidence.finish()).rejects.toThrow(/popup\.webm/)
+    await rm(join(dir, 'popup.webm'))
+    expect((await evidence.finish()).omitted.map((o) => o.path)).toEqual(['popup.webm'])
   })
 })
 

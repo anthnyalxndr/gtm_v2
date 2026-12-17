@@ -99,9 +99,46 @@ code is left out of the file unless `--include-auth` is passed on `run`. The roo
 
 ## Evidence bundles
 
-`src/evidence` writes a directory a third party can check: dated screenshots, a video, the
-cookie inventory, and a manifest that hashes them. It stands alone; the session runner does not
-call it yet (issue 86). Call order matters:
+`run --evidence <dir>` writes a directory a third party can check: dated screenshots, a video, the
+cookie inventory, and a manifest that hashes them. The directory must be new or empty, so each
+consent path needs its own. `record` refuses the flag.
+
+The session has up to three phases. Each ends with a full-page screenshot and a cookie snapshot,
+and with evidence on the session waits `settleMs` before each capture.
+
+| Phase            | Captured                                                  | Hits it holds                                                                         |
+| ---------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `before-consent` | once the start URL has settled, before any consent driver | from the start to the banner click, or to its own capture when no consent driver runs |
+| `after-consent`  | once the consent driver has run and the page has settled  | from the banner click to its own capture                                              |
+| `end`            | after the steps or flow driver and the settle             | everything later                                                                      |
+
+- **`after-consent` exists only under `accept` and `decline`.** Under `none` and `gpc` the hits of
+  the flow are in `end`, although nobody consented to them. Read a phase together with
+  `report.consent.path`.
+- **The banner click is the moment a driver calls `ctx.waitForConsentUpdate()`.** A hit that
+  leaves while the driver looks for the button is therefore `before-consent`, and so is a hit in the
+  same millisecond as the click. For a driver that clicks any other way the phase ends where the
+  driver started, and the report carries a warning.
+- **The report repeats the bundle.** `evidence` holds the directory as given, the manifest's `files`
+  and `omitted`, and the cookie snapshot of each phase. Every hit has a `phase`. Without the flag
+  neither field is written and the report is byte for byte what it was. Both are optional, so the
+  report version stays 1.
+- **A failed run keeps what it captured.** After the first capture the runner closes the context and
+  writes the manifest before it reports the failure, so a bundle with no `end` files came from a run
+  that did not finish. Before the first capture it deletes the video and leaves the directory empty.
+  The CLI depends on that when it retries with a fresh environment code.
+
+The bundle holds these files:
+
+```
+<timestamp>-<phase>.png            full-page screenshot
+<timestamp>-<phase>.cookies.json   cookie jar without values
+page@<id>.webm                     video, one per page the session opened
+manifest.json                      versions, hashes, omitted videos
+```
+
+`src/session/evidence.ts` drives the phases. `src/evidence` underneath stands alone, and its call
+order matters:
 
 1. `startEvidence({ dir, label, browser })` creates the directory and refuses one that holds files.
 2. `browser.newContext(contextOptionsFor(dir))` records a `.webm` per page into it.
@@ -112,6 +149,15 @@ call it yet (issue 86). Call order matters:
    writing the video, so `finish()` waits up to 30 seconds until each `.webm` is exactly as long
    as its own header declares (`video.ts`).
 
+- **A video that is still incomplete after the 30 seconds** makes `finish()` throw an
+  `IncompleteVideoError` that names the file. If the recording may still complete, call `finish()`
+  again. If it was cut off, delete the file and call `finish()` again.
+- **`finish({ omitIncomplete: true })`** does not throw for such a video. It keeps the incomplete file on disk and
+  leaves it out of `files`. The runner uses this, because its process ends before anyone could
+  delete a file and retry. When the run succeeds, its report carries a warning for each one.
+- **`omitted` in the manifest** lists every recording that was expected and is not in `files`, as
+  `{ path, reason }`. The reason says whether the recording was cut off, whether its file was deleted,
+  or whether no file was ever written. An empty list means every recording is in the bundle.
 - **File names** start with the UTC time in ISO 8601 basic format (`20261216T194800.000Z`),
   because Windows does not allow the colons of the extended format.
 - **Cookie values never reach disk.** The page URL is stored without its query and fragment,
@@ -120,15 +166,16 @@ call it yet (issue 86). Call order matters:
 - **Party** compares the cookie's domain with the page's registrable domain. Chromium supplies
   that domain: `registrable-domain.ts` finds the shortest parent domain that accepts a cookie, in
   a throwaway context whose requests are all answered locally.
-- **`manifest.json`** lists every file except itself. `createdAt` is when the bundle was started.
+- **`manifest.json`** lists every file except itself and the omitted videos. `createdAt` is when
+  the bundle was started.
 
 ## Tech stack
 
 - TypeScript (strict), Node 22, pnpm workspace (`workspace:^` on `@anthnyalxndr/gtm-client`)
 - `playwright` (library, not `@playwright/test`) drives Chromium. `pnpm browsers` downloads it.
   No unit test needs it. The run-session integration test is skipped unless its auth
-  environment variable is set, and the evidence one is skipped when Chromium is not installed,
-  as in CI.
+  environment variable is set, and the two evidence ones are skipped when Chromium is not
+  installed, as in CI.
 - `zod` validates scenario files and Tag Manager API responses at the boundary
 - Vitest for unit tests. tsx runs the CLI in dev, tsup bundles it.
 - No HTTP server. The entry point is a CLI (`src/index.ts`, bin name `gtm-preview`).
