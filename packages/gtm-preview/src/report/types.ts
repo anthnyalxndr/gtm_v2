@@ -21,6 +21,10 @@ export const HitSchema = z.object({
 })
 export type Hit = z.infer<typeof HitSchema>
 
+/** The `runSession` options that run a caller's code, any of which can end a run by failing. */
+export const HookNameSchema = z.enum(['contextOptions', 'onContext', 'afterLoad', 'beforeClose'])
+export type HookName = z.infer<typeof HookNameSchema>
+
 export const PredicateSchema = z.object({
   function: z.string(),
   left: z.unknown(),
@@ -121,6 +125,11 @@ export const SessionReportSchema = z.object({
   unattributedHits: z.array(HitSchema),
   dataLayerPushes: z.array(z.object({ at: z.number(), pageUrl: z.string(), value: z.unknown() })),
   errors: z.array(z.string()),
+  /**
+   * The hook that failed and ended the run early; its message is the first entry in `errors`.
+   * Absent when the run finished.
+   */
+  failedHook: HookNameSchema.optional(),
   summary: z.object({
     events: z.number(),
     tagsExecuted: z.number(),

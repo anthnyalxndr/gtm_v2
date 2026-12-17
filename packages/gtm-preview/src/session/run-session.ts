@@ -7,7 +7,7 @@ import {
 } from 'playwright'
 import type { RunnableScenario } from '../scenario/schema'
 import type { RawSession } from '../report/parse-records'
-import type { Hit } from '../report/types'
+import type { Hit, HookName } from '../report/types'
 import {
   EMIT_BINDING,
   debugQueueInitScript,
@@ -53,13 +53,22 @@ export interface RunOptions {
    */
   recordTo?: string
 
-  // Hooks, in the order they apply. Each function is awaited. When one fails, the run ends
-  // there: `runSession` resolves with what was captured and the failure in `errors`, and no
-  // later hook runs. A rejected container, step or driver still makes `runSession` reject.
+  // Hooks, in the order they apply. Each function is awaited. When one fails, or the browser
+  // refuses `contextOptions`, the run ends there: `runSession` resolves with what was captured,
+  // `failedHook` names the hook, the first entry in `errors` is its message, and no later hook
+  // runs. A rejected container, step or driver still makes `runSession` reject.
 
-  /** Options for the browser context, such as `extraHTTPHeaders` or `recordVideo`. */
+  /**
+   * Options for the browser context, such as `extraHTTPHeaders` or `recordVideo`. A HAR recorded
+   * with `recordHar` holds the container's authorization code in the debug build's response body
+   * unless it sets `content: 'omit'`; the code is redacted only from what `runSession` returns.
+   */
   contextOptions?: BrowserContextOptions
-  /** Scripts that run in every page before the page's own, added before the first page opens. */
+  /**
+   * Scripts that run in every page before the page's own, added before the first page opens. One
+   * that throws or does not parse is not reported: the run goes on as if it had worked, so check
+   * its effect from `afterLoad` when it matters.
+   */
   initScripts?: readonly string[]
   /** Runs once the context is open and before it has a page. */
   onContext?: (context: BrowserContext) => Promise<void> | void
@@ -84,15 +93,25 @@ export class ContainerLoadError extends Error {
   }
 }
 
-/** A caller's hook failed, which ends the run but keeps what was captured. */
-class HookError extends Error {}
+/**
+ * A caller's hook failed. `runSession` catches it and resolves with `failedHook` set to `hook`
+ * and the message first in `errors`, so a caller sees this class only through its own code.
+ */
+export class HookError extends Error {
+  constructor(
+    public readonly hook: HookName,
+    cause: unknown,
+  ) {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    super(`the ${hook} hook failed and ended the run: ${message}`, { cause })
+  }
+}
 
-async function runHook<T>(name: keyof RunOptions, hook: () => Promise<T> | T): Promise<T> {
+async function runHook<T>(name: HookName, hook: () => Promise<T> | T): Promise<T> {
   try {
     return await hook()
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    throw new HookError(`the ${name} hook failed and ended the run: ${message}`, { cause: err })
+    throw new HookError(name, err)
   }
 }
 
@@ -287,8 +306,8 @@ export async function runSession(
     return redactSession()
   } catch (err) {
     if (!(err instanceof HookError)) throw err
-    errors.push(err.message)
-    return redactSession()
+    errors.unshift(err.message)
+    return { ...redactSession(), failedHook: err.hook }
   } finally {
     // browser.close() alone returns while files the context writes are still being finished.
     try {

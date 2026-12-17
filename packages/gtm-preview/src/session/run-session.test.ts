@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url'
+import type { Page } from 'playwright'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildReport } from '../report/parse-records'
 import type { InstrumentedContainer, RunnableScenario } from '../scenario/schema'
@@ -10,34 +12,44 @@ const CONTAINERS = ['GTM-AAAAAAA', 'GTM-BBBBBBB']
 const fake = vi.hoisted(() => ({
   calls: [] as string[],
   status: {} as Record<string, number>,
+  /** Containers the page asks for only when `requestLate` is called, after it has loaded. */
+  late: [] as string[],
+  clickError: undefined as Error | undefined,
   newContextError: undefined as Error | undefined,
 }))
 
-// Enough of Playwright for runSession, with no browser: `goto` asks for both containers the way
+// Enough of Playwright for runSession, with no browser: `goto` asks for the containers the way
 // the page's snippets would, through the routes runSession registered.
 vi.mock('playwright', () => {
   type Handler = (route: unknown) => Promise<void>
   const newPage = () => {
     const routes: [unknown, Handler][] = []
+    const request = async (ids: string[]) => {
+      for (const id of ids) {
+        const url = `https://www.googletagmanager.com/gtm.js?id=${id}`
+        const route = {
+          request: () => ({ url: () => url, postData: () => null }),
+          fetch: async () => ({ status: () => fake.status[id] ?? 200 }),
+          fulfill: async () => {},
+        }
+        for (const [match, handler] of routes) {
+          if (typeof match === 'function' && match(new URL(url))) await handler(route)
+        }
+      }
+    }
     return {
       exposeBinding: async () => {},
       addInitScript: async () => {},
       route: async (match: unknown, handler: Handler) => void routes.push([match, handler]),
       goto: async () => {
         fake.calls.push('goto')
-        for (const id of CONTAINERS) {
-          const url = `https://www.googletagmanager.com/gtm.js?id=${id}`
-          const route = {
-            request: () => ({ url: () => url, postData: () => null }),
-            fetch: async () => ({ status: () => fake.status[id] ?? 200 }),
-            fulfill: async () => {},
-          }
-          for (const [match, handler] of routes) {
-            if (typeof match === 'function' && match(new URL(url))) await handler(route)
-          }
-        }
+        await request(CONTAINERS.filter((id) => !fake.late.includes(id)))
       },
-      click: async () => void fake.calls.push('click'),
+      requestLate: () => request(fake.late),
+      click: async () => {
+        fake.calls.push('click')
+        if (fake.clickError) throw fake.clickError
+      },
       waitForTimeout: async () => void fake.calls.push('settle'),
     }
   }
@@ -102,6 +114,8 @@ beforeEach(() => {
   fake.calls = []
   fake.status = {}
   fake.newContextError = undefined
+  fake.late = []
+  fake.clickError = undefined
 })
 
 describe('runSession hooks', () => {
@@ -124,7 +138,7 @@ describe('runSession hooks', () => {
   })
 
   it('runs without any hook', async () => {
-    await runSession(scenario())
+    expect(await runSession(scenario())).not.toHaveProperty('failedHook')
     expect(fake.calls).toEqual([
       'new context {}',
       'new page',
@@ -153,6 +167,7 @@ describe('runSession hooks', () => {
       container: s.container,
       hitPolicy: s.hits,
     })
+    expect(report.failedHook).toBe(name)
     expect(report.errors[0]).toBe(`the ${name} hook failed and ended the run: boom`)
     for (const call of neverRun) expect(fake.calls).not.toContain(call)
     expect(fake.calls.slice(-2)).toEqual(['context closed', 'browser closed'])
@@ -162,12 +177,14 @@ describe('runSession hooks', () => {
     const onContext = async () => Promise.reject(new Error('boom'))
     const raw = await runSession(scenario(), { onContext })
     expect(raw.errors).toEqual(['the onContext hook failed and ended the run: boom'])
+    expect(raw.failedHook).toBe('onContext')
   })
 
   it('reports context options the browser refuses, and still rejects when it had none', async () => {
     fake.newContextError = new Error('bad option')
     const raw = await runSession(scenario(), { contextOptions: { locale: '?' } })
     expect(raw.errors).toEqual(['the contextOptions hook failed and ended the run: bad option'])
+    expect(raw.failedHook).toBe('contextOptions')
     await expect(runSession(scenario())).rejects.toBe(fake.newContextError)
     expect(fake.calls).toEqual(['browser closed', 'browser closed'])
   })
@@ -194,5 +211,47 @@ describe('a rejected container', () => {
     fake.status = { 'GTM-BBBBBBB': 403 }
     const err = await runSession(scenario()).catch((e: unknown) => e)
     expect((err as ContainerLoadError).rejected).toEqual(['GTM-BBBBBBB'])
+  })
+})
+
+describe('a container rejected after the page loaded', () => {
+  // The second container's snippet runs late, as one a tag manager or a click injects would.
+  const requestLate = (page: Page) =>
+    (page as unknown as { requestLate: () => Promise<void> }).requestLate()
+  beforeEach(() => {
+    fake.late = ['GTM-BBBBBBB']
+    fake.status = { 'GTM-BBBBBBB': 403 }
+  })
+  const rejectsWithRetryableError = async (run: Promise<unknown>) => {
+    const err = await run.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ContainerLoadError)
+    expect((err as ContainerLoadError).rejected).toEqual(['GTM-BBBBBBB'])
+  }
+
+  it('is reported in place of an afterLoad hook that then failed', async () => {
+    const afterLoad = async (page: Page) => {
+      await requestLate(page)
+      throw new Error('boom')
+    }
+    await rejectsWithRetryableError(runSession(scenario(), { afterLoad }))
+  })
+
+  it('is reported in place of a step that then failed', async () => {
+    fake.clickError = new Error('no such element')
+    await rejectsWithRetryableError(runSession(scenario(), { afterLoad: requestLate }))
+  })
+
+  it('is reported in place of a flow driver that then failed', async () => {
+    const driverPath = fileURLToPath(
+      new URL('../../test/fixtures/drivers/throws.mjs', import.meta.url),
+    )
+    const withDriver = { ...scenario(), steps: [], driverPath }
+    await rejectsWithRetryableError(runSession(withDriver, { afterLoad: requestLate }))
+  })
+
+  it('is only a warning when everything after it worked', async () => {
+    const raw = await runSession(scenario(), { afterLoad: requestLate })
+    expect(raw.failedHook).toBeUndefined()
+    expect(raw.errors).toContain('container GTM-BBBBBBB request returned HTTP 403')
   })
 })

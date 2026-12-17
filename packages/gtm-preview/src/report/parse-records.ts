@@ -1,7 +1,7 @@
 import type { RawDataLayerPush, RawRecord } from '../session/debug-queue'
 import type { HitPolicy } from '../scenario/schema'
 import { HIT_EXPLAINING_TAG_TYPES, findMismatches } from './mismatches'
-import type { EventReport, Hit, SessionReport } from './types'
+import type { EventReport, Hit, HookName, SessionReport } from './types'
 
 export interface RawSession {
   records: RawRecord[]
@@ -9,6 +9,8 @@ export interface RawSession {
   dataLayer: RawDataLayerPush[]
   errors: string[]
   debugBuildLoaded: boolean
+  /** The hook that failed and ended the run early. Absent when the run finished. */
+  failedHook?: HookName
 }
 
 export interface ReportMeta {
@@ -280,6 +282,7 @@ export function buildReport(raw: RawSession, meta: ReportMeta): SessionReport {
       value: p.value,
     })),
     errors: raw.errors,
+    ...(raw.failedHook ? { failedHook: raw.failedHook } : {}),
     summary: {
       events: gtmEvents.length,
       tagsExecuted: allTags.filter((t) => t.decision === 'execute').length,

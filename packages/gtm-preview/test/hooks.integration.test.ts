@@ -47,8 +47,10 @@ describe.skipIf(!enabled)('run hooks (needs Chromium from `pnpm browsers`)', () 
       ),
       opts,
     )
-  const noHookFailed = (raw: RawSession) =>
+  const noHookFailed = (raw: RawSession) => {
+    expect(raw.failedHook).toBeUndefined()
     expect(raw.errors).toEqual([expect.stringContaining('never requested container GTM-FIXTURE')])
+  }
 
   it.concurrent(
     'each hook runs at its moment around the steps',
@@ -146,6 +148,7 @@ describe.skipIf(!enabled)('run hooks (needs Chromium from `pnpm browsers`)', () 
           },
         },
       )
+      expect(raw.failedHook).toBe('afterLoad')
       expect(raw.errors[0]).toBe(
         'the afterLoad hook failed and ended the run: GTM reported no matching record within 50ms of the action starting',
       )

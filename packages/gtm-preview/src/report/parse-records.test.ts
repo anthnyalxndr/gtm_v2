@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import raw from './fixtures/test-container-session.json'
 import { buildReport, resolvedParams, type RawSession } from './parse-records'
+import { SessionReportSchema } from './types'
 
 const meta = {
   scenario: { name: 'example-fixture', startUrl: 'http://127.0.0.1:4173/' },
@@ -133,6 +134,20 @@ describe('buildReport on a captured session', () => {
     expect(empty.container.debugBuildLoaded).toBe(false)
     expect(empty.events).toEqual([])
     expect(empty.errors).toEqual(['x'])
+    expect(empty).not.toHaveProperty('failedHook')
+  })
+
+  it('names the hook that ended the run, and the schema accepts it', () => {
+    const raw = { records: [], hits: [], dataLayer: [], errors: ['hook message'] }
+    const report = buildReport(
+      { ...raw, debugBuildLoaded: false, failedHook: 'afterLoad' },
+      {
+        scenario: { name: 's', startUrl: 'https://example.test/' },
+        container: { id: 'GTM-ABC1234', environment: 2 },
+        hitPolicy: 'dry',
+      },
+    )
+    expect(SessionReportSchema.parse(report).failedHook).toBe('afterLoad')
   })
 })
 
