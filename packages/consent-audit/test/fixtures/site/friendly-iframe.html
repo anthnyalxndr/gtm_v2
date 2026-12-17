@@ -15,6 +15,17 @@
       frame.contentDocument.open()
       frame.contentDocument.write('<button id="ad">Ad</button>')
       frame.contentDocument.close()
+      // ?hostile: in the same task, a listener of the page that runs ahead of the click monitor's
+      // and stops every click in the frame before the monitor can see it.
+      if (location.search.indexOf('hostile') !== -1) {
+        frame.contentWindow.addEventListener(
+          'click',
+          function (e) {
+            e.stopImmediatePropagation()
+          },
+          true,
+        )
+      }
     </script>
   </body>
 </html>

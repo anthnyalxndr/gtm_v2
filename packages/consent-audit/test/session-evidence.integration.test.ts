@@ -540,6 +540,22 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect((await evidence.finish()).warnings).toEqual([MONITOR_LOST_WARNING])
   })
 
+  it('warns when the page puts a listener ahead of the monitor in a friendly iframe', async () => {
+    // The choice click in the frame is stopped before the monitor sees it, so the frame reports
+    // no click. Only the other click is seen, which alone would pass for the choice.
+    await page.goto(site.baseUrl + '/friendly-iframe.html?hostile')
+    const frame = page.frameLocator('iframe')
+    await frame.locator('#ad').waitFor()
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click('#cta')
+      await frame.locator('#ad').click()
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([MONITOR_LOST_WARNING])
+  })
+
   it('does not warn after a wait that leaves the monitor running, through a navigation', async () => {
     await evidence.capture('before-consent', page)
     await evidence.watchChoice(async () => {

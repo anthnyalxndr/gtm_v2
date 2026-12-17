@@ -183,8 +183,11 @@ export async function startSessionEvidence(opts: {
   // A frame's monitor reported that the page erased its listener (it reinstalled it at once).
   let losses = 0
   // Friendly iframes the page filled after they were created: their initial about:blank was
-  // rewritten, as ad tags do, which matters only if the choice is clicked in one of them.
+  // rewritten, as ad tags do, which matters only if the choice is clicked in one of them, or if
+  // the page put a listener of its own ahead of the monitor there.
   const rewrittenBlank = new Set<string>()
+  // Those questions to CDP, still unanswered; a wait waits for them before it decides.
+  const pending = new Set<Promise<void>>()
   // The frame of each click, in the order of `clicks`, when CDP named it.
   const clickFrames: (string | undefined)[] = []
   const onClick: MonitorEvents = {
@@ -192,9 +195,16 @@ export async function startSessionEvidence(opts: {
       clicks.push({ at: Date.now(), trusted })
       clickFrames.push(frame)
     },
-    lost: (frame, blank) => {
-      if (blank && frame) rewrittenBlank.add(frame)
-      else losses++
+    lost: (frame, blank, pageListenerFirst) => {
+      if (!blank || !frame) return void losses++
+      rewrittenBlank.add(frame)
+      // Only a capture listener the page added before the monitor put its own back can run ahead
+      // of it and stop a click unseen, so it is asked about now. One added later runs after it.
+      const asked = pageListenerFirst().then((first) => {
+        if (first) losses++
+      })
+      pending.add(asked)
+      void asked.finally(() => pending.delete(asked))
     },
   }
   // Targets that have a monitor of their own, so a frame is never watched twice.
@@ -271,6 +281,7 @@ export async function startSessionEvidence(opts: {
         // Taken before anything is awaited, so a later click is not part of this wait.
         waits.push(clicks.slice(before))
         const frames = clickFrames.slice(before)
+        await Promise.all(pending)
         // A loss up to now counts: the listener was back at once, but a listener of the page added
         // in the same task as document.open() comes before it and can stop a click. The check of
         // the main frame also asks CDP, after the reports sent before it.
@@ -336,8 +347,11 @@ export interface MonitorEvents {
   /**
    * The page erased the monitor's listener in a frame. It was put back in the same microtask.
    * `blank` when the frame was a child's initial about:blank, as a friendly iframe is.
+   * `pageListenerFirst` asks CDP whether the frame's window holds a capture click listener of the
+   * page, which would have been added ahead of the one the monitor put back. It answers true when
+   * it cannot tell.
    */
-  lost(frame: string | undefined, blank: boolean): void
+  lost(frame: string | undefined, blank: boolean, pageListenerFirst: () => Promise<boolean>): void
 }
 
 /**
@@ -349,8 +363,12 @@ export async function startMonitor(session: CDPSession, events: MonitorEvents): 
   const worlds = new Map<string, number>()
   // And the frame of each of those contexts, to say where a click or a loss came from.
   const frameOf = new Map<number, string>()
+  // The page's own world in each frame, whose listeners only a context of that world can list.
+  const mainWorlds = new Map<string, number>()
   session.on('Runtime.executionContextCreated', ({ context }) => {
-    const frameId = (context.auxData as { frameId?: string } | undefined)?.frameId
+    const aux = context.auxData as { frameId?: string; isDefault?: boolean } | undefined
+    const frameId = aux?.frameId
+    if (aux?.isDefault && frameId) mainWorlds.set(frameId, context.id)
     if (context.name === MONITOR_WORLD && frameId) {
       worlds.set(frameId, context.id)
       frameOf.set(context.id, frameId)
@@ -361,7 +379,7 @@ export async function startMonitor(session: CDPSession, events: MonitorEvents): 
     const frame = frameOf.get(executionContextId)
     if (payload === 'trusted' || payload === 'scripted') events.click(payload === 'trusted', frame)
     else if (payload === 'lost' || payload === 'lost-blank') {
-      events.lost(frame, payload === 'lost-blank')
+      events.lost(frame, payload === 'lost-blank', () => pageCaptureListener(frame))
     }
   })
   // Sent together, not one after another: the setup races gtm-preview's first navigation, and
@@ -377,6 +395,23 @@ export async function startMonitor(session: CDPSession, events: MonitorEvents): 
       runImmediately: true,
     }),
   ])
+  /** Whether the frame's window holds a capture click listener of the page; true if unknown. */
+  const pageCaptureListener = async (frame: string | undefined) => {
+    const contextId = frame === undefined ? undefined : mainWorlds.get(frame)
+    if (contextId === undefined) return true
+    try {
+      // `window` cannot be redefined by the page, so evaluating it runs none of the page's code.
+      const { result } = await session.send('Runtime.evaluate', { expression: 'window', contextId })
+      if (!result.objectId) return true
+      const { listeners } = await session.send('DOMDebugger.getEventListeners', {
+        objectId: result.objectId,
+      })
+      await session.send('Runtime.releaseObject', { objectId: result.objectId }).catch(() => {})
+      return listeners.some((l) => l.type === 'click' && l.useCapture)
+    } catch {
+      return true
+    }
+  }
   return {
     async live() {
       try {
