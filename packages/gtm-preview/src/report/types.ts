@@ -84,28 +84,10 @@ export const EventReportSchema = z.object({
 })
 export type EventReport = z.infer<typeof EventReportSchema>
 
-/**
- * The consent path a session exercised. `driver` is the module that clicked the banner, as the
- * scenario spells it. A union, so a report cannot claim a click without naming what clicked,
- * or Global Privacy Control under a path that did not send it.
- */
-export const SessionConsentSchema = z.discriminatedUnion('path', [
-  z.object({ path: z.literal('none'), gpc: z.literal(false) }).strict(),
-  z.object({ path: z.literal('accept'), driver: z.string(), gpc: z.literal(false) }).strict(),
-  z.object({ path: z.literal('decline'), driver: z.string(), gpc: z.literal(false) }).strict(),
-  z.object({ path: z.literal('gpc'), gpc: z.literal(true) }).strict(),
-])
-export type SessionConsent = z.infer<typeof SessionConsentSchema>
-
-/** What a session that declared no consent path, or predates the field, reports. */
-export const NO_CONSENT_PATH: SessionConsent = { path: 'none', gpc: false }
-
 export const SessionReportSchema = z.object({
   version: z.literal(1),
   generatedAt: z.string(),
   scenario: z.object({ name: z.string(), startUrl: z.string() }),
-  /** Always written. Optional so a report written before the field existed still parses. */
-  consent: SessionConsentSchema.optional(),
   container: z.object({
     id: z.string(),
     environment: z.number(),

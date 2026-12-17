@@ -94,17 +94,6 @@ describe('compareExports', () => {
   it('skips ignored paths', () => {
     expect(compareExports({ a: { b: 1 } }, { a: {} }, { ignore: ['$.a'] })).toEqual([])
   })
-
-  it('skips an ignored path that only one side has', () => {
-    const options = {
-      ignore: ['$.ours', '$.native', '$.list[]'],
-      alignBy: { '$.list': (el: unknown) => String(el) },
-    }
-    expect(compareExports({ native: 1, list: ['a'] }, { ours: 1, list: ['b'] }, options)).toEqual(
-      [],
-    )
-    expect(compareExports({}, { other: 1 }, options).map((d) => d.path)).toEqual(['$.other'])
-  })
 })
 
 describe('formatDifferences', () => {

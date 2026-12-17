@@ -1,5 +1,4 @@
 import type { RawSession } from '../report/parse-records'
-import { NO_CONSENT_PATH } from '../report/types'
 import type { RawRecord } from '../session/debug-queue'
 import { toJsLiteral } from './js-literal'
 import { buildHitInfo, dedupeTransportDuplicates, type HitContext } from './hits'
@@ -678,9 +677,6 @@ function buildContainer(
  * Build a document in the shape Tag Assistant's "Export session" produces, so a headless run
  * can be opened through "Import session". One container entry per container that reported
  * records: the GTM container first, then each Google tag the page loaded.
- *
- * `gtmPreview` is the one key a native export does not have. It states the consent path the
- * session exercised, which nothing in Tag Assistant's own shape can say.
  */
 export function buildTagAssistantExport(
   raw: RawSession,
@@ -705,7 +701,6 @@ export function buildTagAssistantExport(
     name: domain,
     version: 2,
     timestamp: now.getTime(),
-    gtmPreview: { consent: raw.consent ?? NO_CONSENT_PATH },
     data: {
       debugContext: 'WEB',
       domainDetails: {

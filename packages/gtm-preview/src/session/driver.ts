@@ -1,7 +1,7 @@
 import { access } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
-import { waitForConsentUpdate, waitForGtmEvent } from './steps'
+import { waitForGtmEvent } from './steps'
 
 /** What a driver receives besides the page. */
 export interface DriverContext {
@@ -10,16 +10,6 @@ export interface DriverContext {
    * `count` waits for that many occurrences, for a second click that fires the same event.
    */
   waitForEvent: (event: string, opts?: { timeoutMs?: number; count?: number }) => Promise<void>
-  /**
-   * Make the banner click and resolve once GTM has recorded the Consent Mode update it causes.
-   * A banner may store the choice before it updates consent, and the flow would otherwise start
-   * under the old state. Wait for the button to be visible first: an update the page pushes
-   * while loading is told apart by coming before this call.
-   */
-  waitForConsentUpdate: (
-    click: () => Promise<unknown>,
-    opts?: { timeoutMs?: number },
-  ) => Promise<void>
   log: (line: string) => void
 }
 
@@ -68,8 +58,6 @@ export function driverContext(page: Page, log: (line: string) => void): DriverCo
   return {
     waitForEvent: (event, opts = {}) =>
       waitForGtmEvent(page, event, opts.timeoutMs ?? 10_000, opts.count ?? 1),
-    waitForConsentUpdate: (click, opts = {}) =>
-      waitForConsentUpdate(page, click, opts.timeoutMs ?? 10_000),
     log,
   }
 }

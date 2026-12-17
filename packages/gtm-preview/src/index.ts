@@ -28,7 +28,7 @@ function summarise(report: SessionReport): string {
   const lines = [
     `container ${report.container.id} env-${report.container.environment}` +
       (report.container.debugBuildLoaded ? ' (debug build)' : ' (debug build NOT loaded)') +
-      `, hits: ${report.hitPolicy}, consent path: ${report.consent?.path ?? 'none'}`,
+      `, hits: ${report.hitPolicy}`,
     `${s.events} events, ${s.tagsExecuted} tags executed, ${s.tagsBlocked} blocked, ${s.tagsFailed} failed, ${s.hitsAttempted} hits attempted, ${s.hitsSent} sent`,
   ]
   const multi = report.containers.length > 1
