@@ -34,7 +34,7 @@ describe('runDriver', () => {
 
 describe('ctx.waitForConsentUpdate', () => {
   afterEach(() => vi.unstubAllGlobals())
-  /** A page whose in-page predicate runs here, once, against the given records. */
+  /** A page whose in-page predicate runs here, once, against the records it holds by then. */
   const pageWith = (records: unknown[]) => {
     vi.stubGlobal('window', { [RECORDS_GLOBAL]: records })
     return {
@@ -43,27 +43,42 @@ describe('ctx.waitForConsentUpdate', () => {
       },
     } as unknown as Page
   }
-  const update = { messageType: 'CONSENT_STATE', command: 'update' }
-  const byDefault = { messageType: 'CONSENT_STATE', command: 'default' }
+  const consent = (command: string, capturedAt: number) => ({
+    messageType: 'CONSENT_STATE',
+    command,
+    capturedAt,
+  })
+  const onLoad = consent('update', Date.now() - 1000)
+  const soon = () => Date.now() + 5
 
-  it('resolves once GTM has recorded a consent update', async () => {
-    const ctx = driverContext(pageWith([byDefault, update]), () => {})
-    await expect(ctx.waitForConsentUpdate()).resolves.toBeUndefined()
+  it('resolves for an update the click pushes before it returns', async () => {
+    const records: unknown[] = [onLoad]
+    const ctx = driverContext(pageWith(records), () => {})
+    const click = async () => void records.push(consent('update', soon()))
+    await expect(ctx.waitForConsentUpdate(click)).resolves.toBeUndefined()
   })
 
-  it('does not take the consent default for an update', async () => {
-    const ctx = driverContext(pageWith([byDefault]), () => {})
-    await expect(ctx.waitForConsentUpdate({ timeoutMs: 5 })).rejects.toThrow(
-      /GTM did not record a consent update within 5ms/,
+  it('does not take an update the page pushed while loading for the one the click causes', async () => {
+    const ctx = driverContext(pageWith([onLoad]), () => {})
+    await expect(ctx.waitForConsentUpdate(async () => {}, { timeoutMs: 5 })).rejects.toThrow(
+      /GTM recorded no consent update within 5ms of the click/,
     )
   })
 
-  it('can wait for a later update on a page that already had one', async () => {
-    await expect(
-      driverContext(pageWith([update]), () => {}).waitForConsentUpdate({ timeoutMs: 5, count: 2 }),
-    ).rejects.toThrow(/GTM did not record 2 consent updates within 5ms/)
-    await expect(
-      driverContext(pageWith([update, update]), () => {}).waitForConsentUpdate({ count: 2 }),
-    ).resolves.toBeUndefined()
+  it('does not take a consent default for an update', async () => {
+    const records: unknown[] = []
+    const ctx = driverContext(pageWith(records), () => {})
+    const click = async () => void records.push(consent('default', soon()))
+    await expect(ctx.waitForConsentUpdate(click, { timeoutMs: 5 })).rejects.toThrow(
+      /no consent update/,
+    )
+  })
+
+  it('reports a click that fails as itself', async () => {
+    const ctx = driverContext(pageWith([]), () => {})
+    const click = async () => {
+      throw new Error('button not found')
+    }
+    await expect(ctx.waitForConsentUpdate(click)).rejects.toThrow('button not found')
   })
 })

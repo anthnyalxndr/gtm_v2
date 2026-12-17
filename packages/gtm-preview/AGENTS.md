@@ -188,7 +188,9 @@ timestamp>` and `__TAG_ASSISTANT=<token>` and talking to the page through `windo
 - Consent Mode changes which tags fire. A scenario with consent path `none` tests the page's
   default. Each event's `consent` in the report holds the state GTM saw at that event.
 - A banner may store the choice before it updates consent, so the `CONSENT_STATE` update can
-  arrive after the click returns. A consent driver ends with `ctx.waitForConsentUpdate()`.
+  arrive after the click returns. A page may also push an update while loading. A consent driver
+  makes its click inside `ctx.waitForConsentUpdate(() => button.click())`, which waits for the
+  update that comes after the click.
 - Server-side tagging containers add a hop: the browser hit goes to the tagging server, which
   fans out. Browser network capture sees only the first hop. Treat server containers as out of
   scope until the web container path is solid.

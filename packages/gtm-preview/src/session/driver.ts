@@ -11,11 +11,15 @@ export interface DriverContext {
    */
   waitForEvent: (event: string, opts?: { timeoutMs?: number; count?: number }) => Promise<void>
   /**
-   * Resolve once GTM has recorded a Consent Mode update on the current page. A consent driver
-   * ends with this, because a banner may store the choice before it updates consent and the
-   * flow would otherwise start under the old state.
+   * Make the banner click and resolve once GTM has recorded the Consent Mode update it causes.
+   * A banner may store the choice before it updates consent, and the flow would otherwise start
+   * under the old state. Wait for the button to be visible first: an update the page pushes
+   * while loading is told apart by coming before this call.
    */
-  waitForConsentUpdate: (opts?: { timeoutMs?: number; count?: number }) => Promise<void>
+  waitForConsentUpdate: (
+    click: () => Promise<unknown>,
+    opts?: { timeoutMs?: number },
+  ) => Promise<void>
   log: (line: string) => void
 }
 
@@ -64,8 +68,8 @@ export function driverContext(page: Page, log: (line: string) => void): DriverCo
   return {
     waitForEvent: (event, opts = {}) =>
       waitForGtmEvent(page, event, opts.timeoutMs ?? 10_000, opts.count ?? 1),
-    waitForConsentUpdate: (opts = {}) =>
-      waitForConsentUpdate(page, opts.timeoutMs ?? 10_000, opts.count ?? 1),
+    waitForConsentUpdate: (click, opts = {}) =>
+      waitForConsentUpdate(page, click, opts.timeoutMs ?? 10_000),
     log,
   }
 }

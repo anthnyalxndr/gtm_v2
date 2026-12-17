@@ -56,8 +56,10 @@ scratch driver made each click during the recording, and the recorder generated 
 | `scenarios/flows/consent/cookiebot-decline.mjs` | `getByRole('button', { name: 'Deny' })` click      | One consent update, all types denied    |
 
 Each recording was then edited in two places. The locator became the Cookiebot element id, because
-the label changes with the site's language and settings. `ctx.waitForConsentUpdate()` was added,
-because the flow would otherwise start before the update arrives.
+the label changes with the site's language and settings. The click moved inside
+`ctx.waitForConsentUpdate()`, because the flow would otherwise start before the update arrives.
+The wait takes the click as its argument so that it counts only updates that come after it. A page
+that pushes an update while loading would otherwise end the wait early.
 
 ## Consequences
 
@@ -67,6 +69,8 @@ because the flow would otherwise start before the update arrives.
   does not appear, for example because the site shows it only in some regions.
 - `ctx.waitForConsentUpdate()` needs GTM on the page before the choice. A banner that blocks GTM
   until consent needs a driver that waits for something else.
+- The wait tells updates apart by time. An update the page pushes on its own between the button
+  appearing and the click taking effect would still be taken for the visitor's.
 - Path `none` means the scenario declared no consent path. It does not prove that nothing was
   clicked: `scenarios/flows/sjpools-contact.mjs` predates this field and accepts a banner itself.
 - `navigator.globalPrivacyControl` is set by a page init script, which does not run in web workers.

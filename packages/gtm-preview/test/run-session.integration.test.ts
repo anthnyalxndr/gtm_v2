@@ -232,6 +232,23 @@ describe.skipIf(!enabled)('consent paths on a Cookiebot banner (needs GTM_AUTH_W
     expect(consentAt('cta_click')).toMatchObject({ ad_storage: true, analytics_storage: true })
   }, 60_000)
 
+  it('waits for the update the click causes when the page pushed one while loading', async () => {
+    const raw = await runSession(
+      runnable({
+        startUrl: site.baseUrl + '/cookiebot.html?update-on-load',
+        consent: { path: 'accept', driver: accept },
+        steps: ctaSteps,
+      }),
+    )
+    const { updates, flow } = order(raw)
+    expect(updates).toHaveLength(2)
+    expect(flow).toBeGreaterThan(updates[1]!)
+    expect(reportOf(raw).events.find((e) => e.eventName === 'cta_click')?.consent).toMatchObject({
+      ad_storage: true,
+      analytics_storage: true,
+    })
+  }, 60_000)
+
   it('declines before a separately recorded flow driver runs', async () => {
     const raw = await runSession(
       runnable({

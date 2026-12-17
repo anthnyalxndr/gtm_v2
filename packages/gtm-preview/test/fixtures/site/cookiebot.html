@@ -15,6 +15,10 @@
         ad_personalization: 'denied',
         analytics_storage: 'denied',
       })
+      // Some banners repeat the current state as an update while the page loads.
+      if (location.search === '?update-on-load') {
+        gtag('consent', 'update', { ad_storage: 'denied', analytics_storage: 'denied' })
+      }
       // What a page script sees of Global Privacy Control, for the gpc consent path.
       window.dataLayer.push({
         event: 'pre_snippet',

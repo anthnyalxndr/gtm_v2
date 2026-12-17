@@ -30,8 +30,8 @@ A scenario is a JSON file the `run` command executes. Fields:
 - `driver`: instead of `steps`, the path (relative to the scenario file) of a module whose
   default export is `async (page, ctx) => {}`. `page` is the Playwright page with the
   container already instrumented; `ctx.waitForEvent(name)` resolves when GTM reports that
-  event, and `ctx.waitForConsentUpdate()` resolves when GTM records a Consent Mode update on
-  the page. A driver is code the CLI executes with your permissions. A scenario may not have both
+  event, and `ctx.waitForConsentUpdate(click)` makes a banner click and resolves when GTM
+  records the Consent Mode update that follows it. A driver is code the CLI executes with your permissions. A scenario may not have both
   `steps` and a `driver`.
 
 ## Consent paths
@@ -59,9 +59,17 @@ A scenario is a JSON file the `run` command executes. Fields:
 banner. They were recorded against `test/fixtures/site/cookiebot.html` and have not run against a
 live Cookiebot banner.
 
-For another banner, record the click with no `consent` field in the scenario, end the driver with
-`await ctx.waitForConsentUpdate()`, and then name it in `consent`. If the click fails, the run
-fails and writes no report.
+For another banner, record the click with no `consent` field in the scenario. Then make the click
+inside the wait, and name the driver in `consent`:
+
+```js
+const button = page.locator('#accept')
+await button.waitFor()
+await ctx.waitForConsentUpdate(() => button.click())
+```
+
+The wait ignores updates the page pushed before the click, such as one a banner sends while it
+loads. If the click fails, or GTM records no update after it, the run fails and writes no report.
 
 Path `none` says the scenario declared no consent path. A flow driver that clicks a banner itself
 still reports `none`, so move the click into a consent driver when the report has to state it.

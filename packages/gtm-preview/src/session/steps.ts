@@ -47,31 +47,36 @@ export async function waitForGtmEvent(
 }
 
 /**
- * Resolve once GTM has recorded at least `count` Consent Mode updates on the current page. A
- * consent default does not count. Like event counts, this restarts on navigation.
+ * Run `click`, then resolve once GTM has recorded a Consent Mode update that came after it
+ * started. Taking the click as an argument puts the cut-off before it, so an update the page
+ * pushed while loading does not count and one pushed inside the click handler does. A consent
+ * default never counts. Records are compared by time, so a banner may reload the page.
  */
 export async function waitForConsentUpdate(
   page: Page,
+  click: () => Promise<unknown>,
   timeoutMs: number,
-  count = 1,
 ): Promise<void> {
+  const since = Date.now()
+  await click()
   try {
     await page.waitForFunction(
-      ({ global, count }) => {
+      ({ global, since }) => {
         const records = (window as unknown as Record<string, unknown[]>)[global] ?? []
-        const updates = records.filter((r) => {
-          const rec = r as { messageType?: string; command?: string }
-          return rec.messageType === 'CONSENT_STATE' && rec.command === 'update'
+        return records.some((r) => {
+          const rec = r as { messageType?: string; command?: string; capturedAt: number }
+          return (
+            rec.messageType === 'CONSENT_STATE' &&
+            rec.command === 'update' &&
+            rec.capturedAt > since
+          )
         })
-        return updates.length >= count
       },
-      { global: RECORDS_GLOBAL, count },
+      { global: RECORDS_GLOBAL, since },
       { timeout: timeoutMs },
     )
   } catch {
-    throw new Error(
-      `GTM did not record ${count > 1 ? `${count} consent updates` : 'a consent update'} within ${timeoutMs}ms`,
-    )
+    throw new Error(`GTM recorded no consent update within ${timeoutMs}ms of the click`)
   }
 }
 
