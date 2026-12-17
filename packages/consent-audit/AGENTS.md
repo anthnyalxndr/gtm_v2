@@ -57,13 +57,13 @@ consent-audit imports `@anthnyalxndr/gtm-preview/lib` (`workspace:^`). That impo
 gtm-preview's `dist/`, so build gtm-preview after changing it; the root `pnpm verify` builds every
 package in dependency order first. `runAudit` in `src/run.ts` calls `runSession` with these hooks:
 
-| Hook             | What consent-audit does there                                                                  |
-| ---------------- | ---------------------------------------------------------------------------------------------- |
-| `contextOptions` | `recordVideo` into the evidence directory, and `Sec-GPC: 1` on path gpc                        |
-| `initScripts`    | The GPC script on path gpc                                                                     |
-| `onContext`      | Registers the click binding and the capture-phase click listener, names the context            |
-| `afterLoad`      | Settles, captures `before-consent`, runs the consent driver, settles, captures `after-consent` |
-| `beforeClose`    | Captures `end`                                                                                 |
+| Hook             | What consent-audit does there                                                                                               |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `contextOptions` | `recordVideo` into the evidence directory, and `Sec-GPC: 1` on path gpc                                                     |
+| `initScripts`    | The GPC script on path gpc                                                                                                  |
+| `onContext`      | Sets up the click monitor in each page the context opens, names the context                                                 |
+| `afterLoad`      | Settles, captures `before-consent`, checks the click monitor and runs the consent driver, settles, captures `after-consent` |
+| `beforeClose`    | Captures `end`                                                                                                              |
 
 The consent driver gets gtm-preview's driver context plus `waitForConsentUpdate(click, { timeoutMs })`
 (`src/driver.ts`). It is built on `ctx.waitForRecord`: the click is the action, and the first
@@ -97,14 +97,40 @@ phases captured before that."
   times out waiting for the update and clicks again has made two clicks, and the report warns of
   both. PR 90 dropped the failed wait's clicks; this package keeps them because the click happened.
   The session-evidence test "counts the click of a wait that failed" pins it.
-- Clicks are seen by an init script that listens on `window` in the capture phase, in every frame,
-  and reports `isTrusted` through a binding. Hits and clicks are both timed by Node's clock on
-  arrival, so they compare.
-- The site under audit is not trusted. A page that could reach the binding could report a click
-  that never happened, or replace the binding so the real click went unreported, and move the
-  boundary without a warning. So the binding gets a random name per run, the init script keeps it
-  in a closure and deletes it from `window` before any page script runs, and Node ignores any
-  argument that is not a boolean. Keep it that way when changing `src/session-evidence.ts`.
+- Clicks are seen by a click monitor: a script that listens on `window` in the capture phase and
+  reports `isTrusted` to Node. Hits and clicks are both timed by Node's clock on arrival, so they
+  compare.
+- The site under audit is not trusted. A page that could reach the monitor's reporting function
+  could report a click that never happened, or stop the real one from being reported, and move the
+  boundary without a warning. An init script in the page's own world cannot prevent that: PR 96's
+  review showed that Playwright's `__playwright__binding__controller__`, which every main-world
+  frame has, names every exposed binding and can be called or replaced by the page. So the monitor
+  lives in an isolated world of its own (`MONITOR_WORLD` in `src/session-evidence.ts`). It shares
+  the DOM, so it sees every click, but none of the page's JavaScript. It is set up through a CDP
+  session per page: `Page.addScriptToEvaluateOnNewDocument` with a `worldName` and
+  `runImmediately`, and `Runtime.addBinding` with `executionContextName`, so only that world can
+  call the binding. `isTrusted` cannot be forged from any world. Do not move the monitor or its
+  binding back into the main world, and do not use Playwright's `exposeBinding` for it. The tests
+  "cannot be fooled by a page that forges a click or hides the real one" and "cannot be fooled
+  through Playwright's binding controller either" pin this.
+- Frames. CDP runs the monitor in every frame that shares the page's process, which includes a
+  frame from another site in the default headless run. When Chromium isolates sites (a headed run
+  does), such a frame moves to a process of its own when it navigates. The recorder then opens a
+  CDP session for that frame and sets the monitor up there too, once per target. A click in such a
+  frame between its navigation and that setup is not seen; the report then warns as for any
+  missing click. Tests cover a same-origin frame and a cross-origin frame in both cases.
+- The monitor is set up when the context opens a page, while gtm-preview already navigates it,
+  since gtm-preview has no hook between `newPage` and the first `goto`. `runImmediately` installs
+  it in the document already loading. Before a consent driver runs, `afterLoad` checks through the
+  CDP session that the monitor runs in the main frame. If it does not, the run ends with `failed:
+'run'` and the warning "The run ended early: the tool's click monitor was not running in the
+  page before the consent choice, … Repeat the run." Paths none and gpc click nothing that times a
+  choice, so they skip the check.
+- Known limit: gtm-preview's own debug-record binding still goes through the main-world
+  controller. A hostile page could push a fake `CONSENT_STATE` update and make
+  `waitForConsentUpdate` resolve early, before the real update, so the consent driver and the
+  `after-consent` capture could run at a moment the page chose. This is tracked as the gtm-preview
+  record-binding issue.
 - The report warns unless exactly one trusted click was seen. The wording is PR 90's, in
   `src/phases.ts`, and the tests pin it. No click: "The tool saw no click while the consent choice
   was being made, …". More than one, or a scripted one: "The tool saw N clicks … (n ordinary, m
@@ -171,6 +197,7 @@ after it was written, so the report pins the whole bundle.
 | Unit                       | `src/**/*.test.ts`                                                               | nothing                          |
 | Bundle and recorder        | `test/evidence.integration.test.ts`, `test/session-evidence.integration.test.ts` | Chromium                         |
 | Runs and the command       | `test/run-audit.integration.test.ts`                                             | Chromium                         |
+| A missing click monitor    | `test/run-audit.monitor.integration.test.ts`                                     | Chromium                         |
 | Against the test container | `test/run-audit.container.integration.test.ts`                                   | Chromium and `GTM_AUTH_WNX8FFXW` |
 
 CI has no Chromium, so every browser test skips there and must be run locally

@@ -41,9 +41,15 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     browser = await chromium.launch()
     await open()
   })
+  // Bundles of the tests that open a recorder of their own.
+  const extra: string[] = []
+  const scratch = async () => {
+    extra.push(await mkdtemp(join(tmpdir(), 'consent-audit-extra-')))
+    return extra.at(-1)!
+  }
   afterEach(async () => {
     await browser.close()
-    await rm(dir, { recursive: true, force: true })
+    await Promise.all([dir, ...extra.splice(0)].map((d) => rm(d, { recursive: true, force: true })))
   })
 
   const readManifest = async () =>
@@ -298,6 +304,46 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect(phases[0]!.until).toBeGreaterThan(landed - 1000)
   })
 
+  it("cannot be fooled through Playwright's binding controller either", async () => {
+    // The attack from the review of PR 96. Playwright defines a controller in every frame of the
+    // main world; its map names every binding exposed to the page, and its callBinding is looked
+    // up at call time. A page that forges a click through it, then stops the real one, would get
+    // exactly one trusted click, no warning, and the boundary where it chose.
+    await evidence.capture('before-consent', page)
+    let landed = 0
+    let forgedAt = 0
+    await evidence.watchChoice(async () => {
+      const forged = await page.evaluate(() => {
+        const g = globalThis as unknown as Record<string, unknown>
+        const controller = g.__playwright__binding__controller__ as
+          | {
+              _bindings?: Map<string, unknown>
+              callBinding: (name: string, ...args: unknown[]) => unknown
+            }
+          | undefined
+        const names = [...(controller?._bindings?.keys() ?? [])].filter((n) =>
+          /consent|click/i.test(n),
+        )
+        for (const name of names) void controller!.callBinding(name, true)
+        if (controller) controller.callBinding = () => new Promise(() => {})
+        g.__playwright__binding__ = () => new Promise(() => {})
+        return names
+      })
+      forgedAt = Date.now()
+      expect(forged).toEqual([])
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      await page.click('#cta')
+      await tick()
+      landed = Date.now()
+    })
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    const { phases, warnings } = await evidence.finish()
+    expect(warnings).toEqual([])
+    expect(phases[0]!.until).toBeGreaterThan(forgedAt + 1000)
+    expect(phases[0]!.until).toBeLessThanOrEqual(landed)
+  })
+
   it('sees a click inside a frame, where many banners live', async () => {
     await page.setContent('<iframe srcdoc="<button>Allow</button>"></iframe>')
     await evidence.capture('before-consent', page)
@@ -305,6 +351,84 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     evidence.consentDriverDone()
     await evidence.capture('after-consent', page)
     expect((await evidence.finish()).warnings).toEqual([])
+  })
+
+  /** A page with a frame from another site: localhost and 127.0.0.1 are different sites. */
+  const crossOriginFrame = async (ctx: BrowserContext, target: Page) => {
+    const other = site.baseUrl.replace('127.0.0.1', 'localhost')
+    await ctx.route(
+      (url) => url.origin !== site.baseUrl && url.origin !== other,
+      (route) => route.abort(),
+    )
+    await target.goto(site.baseUrl + '/')
+    await target.evaluate(
+      (src) => void (document.body.innerHTML = `<iframe src="${src}"></iframe>`),
+      other + '/cookiebot.html',
+    )
+    const frame = target.frameLocator('iframe')
+    await frame.locator('#cta').waitFor()
+    const child = target.frames().find((f) => f.url().startsWith(other))!
+    // Whether Chromium gave the frame a process, and so a CDP session, of its own.
+    const isolated = await ctx.newCDPSession(child).then(
+      async (s) => (await s.detach(), true),
+      () => false,
+    )
+    return { frame, isolated }
+  }
+
+  it('sees a click inside a cross-origin frame in the page process (headless default)', async () => {
+    const recorder = await startSessionEvidence({ dir: await scratch(), label: 'cross-origin' })
+    const other = await browser.newContext(recorder.contextOptions)
+    await recorder.attach(other)
+    const target = await other.newPage()
+    const { frame, isolated } = await crossOriginFrame(other, target)
+    expect(isolated).toBe(false)
+    await recorder.capture('before-consent', target)
+    await recorder.watchChoice(() => frame.locator('#cta').click())
+    recorder.consentDriverDone()
+    await recorder.capture('after-consent', target)
+    expect((await recorder.finish()).warnings).toEqual([])
+  })
+
+  it('sees a click inside a cross-origin frame that runs in its own process', async () => {
+    // A headed run isolates sites; --site-per-process does the same headless.
+    const isolating = await chromium.launch({ args: ['--site-per-process'] })
+    try {
+      const recorder = await startSessionEvidence({
+        dir: await scratch(),
+        label: 'out-of-process frame',
+      })
+      const ctx = await isolating.newContext(recorder.contextOptions)
+      await recorder.attach(ctx)
+      const target = await ctx.newPage()
+      const { frame, isolated } = await crossOriginFrame(ctx, target)
+      expect(isolated).toBe(true)
+      await recorder.capture('before-consent', target)
+      await recorder.watchChoice(() => frame.locator('#cta').click())
+      recorder.consentDriverDone()
+      await recorder.capture('after-consent', target)
+      // Exactly one click: the frame is watched once, though it attached and navigated.
+      expect((await recorder.finish()).warnings).toEqual([])
+    } finally {
+      await isolating.close()
+    }
+  })
+
+  it('knows the click monitor runs in the page, before and after a navigation', async () => {
+    expect(await evidence.monitorLive(page)).toBe(true)
+    await page.goto(site.baseUrl + '/page2.html')
+    expect(await evidence.monitorLive(page)).toBe(true)
+  })
+
+  it('knows the click monitor is missing from a page it did not set up', async () => {
+    // The page opens before the recorder is attached, as if its setup had lost the race.
+    const late = await browser.newContext()
+    const missed = await late.newPage()
+    const recorder = await startSessionEvidence({ dir: await scratch(), label: 'late' })
+    await recorder.attach(late)
+    await missed.goto(site.baseUrl + '/')
+    expect(await recorder.monitorLive(missed)).toBe(false)
+    await recorder.abandon(silent)
   })
 
   it('ends before-consent once it is captured when nothing is clicked', async () => {

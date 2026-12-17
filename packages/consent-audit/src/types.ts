@@ -134,7 +134,8 @@ const Timestamp = z.string().datetime({ offset: true })
 /**
  * Where a run that ended early stopped: the gtm-preview hook that failed (`afterLoad` is a
  * failed consent driver), a scenario `step`, the flow `driver`, a rejected `container`, or
- * anything else in the `run`.
+ * anything else in the `run`, including a click monitor that was not running before the consent
+ * driver.
  */
 export const FailedStageSchema = z.union([
   HookNameSchema,

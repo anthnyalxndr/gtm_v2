@@ -11,7 +11,7 @@ import { consentOf, contextOptionsFor, initScriptsFor } from './consent'
 import { consentDriverContext, loadConsentDriver, runConsentDriver } from './driver'
 import { labelHits } from './phases'
 import { redactCodes, redactValue, unsafeCodeReason } from './redact'
-import { startSessionEvidence, type CapturedEvidence } from './session-evidence'
+import { MONITOR_MISSING, startSessionEvidence, type CapturedEvidence } from './session-evidence'
 import { isoWithOffset } from './time'
 import {
   ConsentAuditReportSchema,
@@ -83,6 +83,8 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
   const startedAt = new Date()
   // How far the run got, to name the stage a rejected session stopped in.
   let afterLoadDone = false
+  // The click monitor was not running when the consent driver was about to click.
+  let monitorMissing = false
   let beforeCloseStarted = false
   let raw: RawSession | undefined
   let captured: CapturedEvidence
@@ -99,6 +101,12 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
         await settle(page)
         await evidence.capture('before-consent', page)
         if (consentDriver && driverPath) {
+          // The monitor is set up as the page opens, while gtm-preview already navigates. Only
+          // the choice needs it, so it is checked here, before the driver clicks anything.
+          if (!(await evidence.monitorLive(page))) {
+            monitorMissing = true
+            throw new Error(MONITOR_MISSING)
+          }
           log(`consent ${path}: ${driver}`)
           const consentCtx = consentDriverContext(ctx, evidence.watchChoice)
           await runConsentDriver(consentDriver, driverPath, page, consentCtx)
@@ -115,8 +123,9 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
     })
     captured = await evidence.finish()
     if (raw.failedHook) {
-      failed = raw.failedHook
-      failure = raw.errors[0]
+      failed = monitorMissing ? 'run' : raw.failedHook
+      // gtm-preview names the hook; a missing monitor is not the hook's fault, so say it plainly.
+      failure = monitorMissing ? MONITOR_MISSING : raw.errors[0]
     }
   } catch (err) {
     const message = redactCodes(err instanceof Error ? err.message : String(err), codes)
