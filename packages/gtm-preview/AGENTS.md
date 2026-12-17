@@ -94,7 +94,8 @@ tag cards with parameters, firing triggers with evaluated filters, and variables
 The shape is pinned by `src/export/fixtures/tag-assistant-export-shape.json`, a key-and-type
 signature taken from a real export (no data). Display names and thumbnails for templates come
 from `src/export/templates.ts`; unknown template ids fall back to the id. The authorization
-code is left out of the file unless `--include-auth` is passed on `run`.
+code is left out of the file unless `--include-auth` is passed on `run`. The root key
+`gtmPreview` is ours and not Tag Assistant's: it states the session's consent path.
 
 ## Tech stack
 
@@ -133,6 +134,13 @@ typechecks, lints and tests every package including this one.
   container and environment, and either JSON steps or a `driver` module (default export
   `async (page, ctx) => {}`, usually pasted from the Playwright recorder). Drivers are executed
   code. Scenario files live under `scenarios/`.
+- **A scenario names its consent path, and the report repeats it.** `consent.path` is `none`
+  (default), `accept`, `decline` or `gpc`. `accept` and `decline` run a consent driver that
+  clicks the site's banner, after the start URL loads and before the steps or flow driver.
+  `gpc` sends `Sec-GPC: 1` on every request and sets `navigator.globalPrivacyControl`, and clicks
+  nothing. We never push a Consent Mode update ourselves, so a grant in a report came from the
+  page (ADR 0004). The reusable banner drivers are in `scenarios/flows/consent/`, and the signals
+  are in `src/session/consent.ts`.
 - **Records stream to Node as they happen.** The init script calls an exposed binding for
   every debug record and dataLayer push, so nothing is lost on navigation. The in-page arrays
   exist only for `waitForFunction` polling within one page.
@@ -177,8 +185,10 @@ timestamp>` and `__TAG_ASSISTANT=<token>` and talking to the page through `windo
   build does mark the hits it sends, and since we load that build too, most GA4 hits already
   carry `_dbg=1` in every mode. That is why `live` strips it and `debug` sets it rather than
   assuming either.
-- Consent Mode changes which tags fire. A scenario that sets no consent state tests the
-  container's default, and the report should name which default applied.
+- Consent Mode changes which tags fire. A scenario with consent path `none` tests the page's
+  default. Each event's `consent` in the report holds the state GTM saw at that event.
+- A banner may store the choice before it updates consent, so the `CONSENT_STATE` update can
+  arrive after the click returns. A consent driver ends with `ctx.waitForConsentUpdate()`.
 - Server-side tagging containers add a hop: the browser hit goes to the tagging server, which
   fans out. Browser network capture sees only the first hop. Treat server containers as out of
   scope until the web container path is solid.
@@ -206,7 +216,7 @@ For any non-trivial change, follow this loop (skills are Claude Code superpowers
 5. **Self-review** before claiming done — `superpowers:verification-before-completion` (run the actual commands).
 6. **Request review** — `superpowers:requesting-code-review` and/or `/code-review`.
 7. **Commit & PR** — `commit-commands:commit-push-pr` (Conventional Commits).
-8. **Record decisions** worth keeping. Decisions about this package's internals go in `docs/decisions/` (ADRs 0001 to 0003 are there); decisions that touch the workspace go in the root `docs/decisions/`.
+8. **Record decisions** worth keeping. Decisions about this package's internals go in `docs/decisions/` (ADRs 0001 to 0004 are there); decisions that touch the workspace go in the root `docs/decisions/`.
 
 ## Tooling (skills / plugins to reach for)
 

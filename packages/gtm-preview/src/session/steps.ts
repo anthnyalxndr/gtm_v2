@@ -46,6 +46,35 @@ export async function waitForGtmEvent(
   }
 }
 
+/**
+ * Resolve once GTM has recorded at least `count` Consent Mode updates on the current page. A
+ * consent default does not count. Like event counts, this restarts on navigation.
+ */
+export async function waitForConsentUpdate(
+  page: Page,
+  timeoutMs: number,
+  count = 1,
+): Promise<void> {
+  try {
+    await page.waitForFunction(
+      ({ global, count }) => {
+        const records = (window as unknown as Record<string, unknown[]>)[global] ?? []
+        const updates = records.filter((r) => {
+          const rec = r as { messageType?: string; command?: string }
+          return rec.messageType === 'CONSENT_STATE' && rec.command === 'update'
+        })
+        return updates.length >= count
+      },
+      { global: RECORDS_GLOBAL, count },
+      { timeout: timeoutMs },
+    )
+  } catch {
+    throw new Error(
+      `GTM did not record ${count > 1 ? `${count} consent updates` : 'a consent update'} within ${timeoutMs}ms`,
+    )
+  }
+}
+
 export async function executeStep(page: Page, step: Step, index: number): Promise<void> {
   try {
     switch (step.kind) {

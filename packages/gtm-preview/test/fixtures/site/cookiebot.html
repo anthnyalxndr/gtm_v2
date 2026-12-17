@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture with a Cookiebot-shaped banner</title>
+    <script>
+      window.dataLayer = window.dataLayer || []
+      function gtag() {
+        window.dataLayer.push(arguments)
+      }
+      // Consent Mode default: everything denied until the visitor chooses.
+      gtag('consent', 'default', {
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+        analytics_storage: 'denied',
+      })
+      // What a page script sees of Global Privacy Control, for the gpc consent path.
+      window.dataLayer.push({
+        event: 'pre_snippet',
+        global_privacy_control: navigator.globalPrivacyControl === true,
+      })
+    </script>
+    <!-- Google Tag Manager -->
+    <script>
+      ;(function (w, d, s, l, i) {
+        w[l] = w[l] || []
+        w[l].push({ 'gtm.start': new Date().getTime(), event: 'gtm.js' })
+        var f = d.getElementsByTagName(s)[0],
+          j = d.createElement(s),
+          dl = l != 'dataLayer' ? '&l=' + l : ''
+        j.async = true
+        j.src = 'https://www.googletagmanager.com/gtm.js?id=' + i + dl
+        f.parentNode.insertBefore(j, f)
+      })(window, document, 'script', 'dataLayer', '__GTM_ID__')
+    </script>
+    <!-- End Google Tag Manager -->
+  </head>
+  <body>
+    <h1>Fixture with a Cookiebot-shaped banner</h1>
+    <button id="cta">Call to action</button>
+    <a id="next" href="/page2.html">Second page</a>
+    <!-- A subresource, so a test can see request headers beyond the document's. -->
+    <img src="/pixel.png" alt="" />
+
+    <!-- Only the element ids are Cookiebot's; its markup, styles and script are not copied. -->
+    <div id="CybotCookiebotDialog" role="dialog" aria-label="This website uses cookies">
+      <p>This website uses cookies.</p>
+      <button id="CybotCookiebotDialogBodyButtonDecline">Deny</button>
+      <button id="CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll">Allow all</button>
+    </div>
+    <script>
+      function choose(state) {
+        document.getElementById('CybotCookiebotDialog').remove()
+        // Cookiebot stores the choice before it updates Consent Mode, so the update is not
+        // synchronous with the click. A driver that does not wait for it races the flow.
+        setTimeout(function () {
+          gtag('consent', 'update', {
+            ad_storage: state,
+            ad_user_data: state,
+            ad_personalization: state,
+            analytics_storage: state,
+          })
+        }, 300)
+      }
+      document
+        .getElementById('CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll')
+        .addEventListener('click', function () {
+          choose('granted')
+        })
+      document
+        .getElementById('CybotCookiebotDialogBodyButtonDecline')
+        .addEventListener('click', function () {
+          choose('denied')
+        })
+      document.getElementById('cta').addEventListener('click', function () {
+        window.dataLayer.push({ event: 'cta_click', label: 'hero' })
+      })
+      fetch('/page2.html')
+    </script>
+  </body>
+</html>

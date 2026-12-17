@@ -17,6 +17,7 @@ import {
   toDebugBuildUrl,
   toGoogleTagDebugUrl,
 } from './preview-url'
+import { contextOptionsFor, gpcInitScript, sessionConsent } from './consent'
 import { loadDriver, runDriver } from './driver'
 import { executeStep } from './steps'
 
@@ -43,7 +44,8 @@ export interface RunOptions {
   /**
    * Turn on Playwright's recorder for the whole session and write the generated code (the
    * "Node.js Library" shape) to this file. Actions performed by steps or a driver are
-   * recorded too, which is how this is tested headless.
+   * recorded too, which is how this is tested headless. A consent driver's clicks are not:
+   * the scenario already names that driver, and a replay would click a banner that is gone.
    */
   recordTo?: string
 }
@@ -61,8 +63,9 @@ export async function runSession(
   const log = opts.log ?? (() => {})
   const browser: Browser = await chromium.launch({ headless: opts.headless ?? true })
   try {
-    const context = await browser.newContext()
-    if (opts.recordTo) await enableRecorder(context, opts.recordTo)
+    const context = await browser.newContext(contextOptionsFor(scenario.consent.path))
+    if (scenario.consent.path === 'gpc') await context.addInitScript(gpcInitScript())
+    if (opts.recordTo && !scenario.consentDriverPath) await enableRecorder(context, opts.recordTo)
     const page = await context.newPage()
     const hits: Hit[] = []
     const errors: string[] = []
@@ -151,7 +154,10 @@ export async function runSession(
       },
     )
 
-    // Load the driver before the browser does anything so a bad module fails fast.
+    // Load the drivers before the browser does anything so a bad module fails fast.
+    const consentDriver = scenario.consentDriverPath
+      ? await loadDriver(scenario.consentDriverPath)
+      : undefined
     const driver = scenario.driverPath ? await loadDriver(scenario.driverPath) : undefined
     const failIfContainerRejected = () => {
       for (const container of scenario.containers) {
@@ -175,7 +181,9 @@ export async function runSession(
       if (!debugBuildLoaded) errors.push('no EVENT_STARTED records: the debug build did not run')
       const redact = <T>(v: T): T =>
         JSON.parse(redactAuthCode(JSON.stringify(v), scenario.authCode)) as T
-      return redact({ records, hits, dataLayer, errors, debugBuildLoaded })
+      // A consent driver that fails ends the run, so a session that gets here ran its path.
+      const consent = sessionConsent(scenario.consent)
+      return redact({ records, hits, dataLayer, errors, debugBuildLoaded, consent })
     }
     const waitForContainerStatus = async (timeoutMs = 5000) => {
       const until = Date.now() + timeoutMs
@@ -189,6 +197,11 @@ export async function runSession(
     await waitForContainerStatus()
     failIfContainerRejected()
     try {
+      if (consentDriver && scenario.consentDriverPath) {
+        log(`consent ${scenario.consent.path}: ${scenario.consentDriverPath}`)
+        await runDriver(consentDriver, scenario.consentDriverPath, page, log)
+        if (opts.recordTo) await enableRecorder(context, opts.recordTo)
+      }
       if (driver && scenario.driverPath) {
         log(`driver: ${scenario.driverPath}`)
         await runDriver(driver, scenario.driverPath, page, log)

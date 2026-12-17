@@ -5,7 +5,7 @@
  */
 export function driverFromCodegen(source: string, opts: { startUrl?: string } = {}): string {
   const lines = source.split(/\r?\n/)
-  const start = lines.findIndex((l) => /const page = await context\.newPage\(\);?/.test(l))
+  const start = lastBoilerplateLine(lines)
   const end = lines.findIndex((l, i) => i > start && /^\s*\/\/ -{5,}/.test(l))
   let body = (start >= 0 ? lines.slice(start + 1, end >= 0 ? end : undefined) : lines)
     .map((l) => l.trim())
@@ -27,6 +27,17 @@ export function driverFromCodegen(source: string, opts: { startUrl?: string } = 
     '}',
     '',
   ].join('\n')
+}
+
+/**
+ * The line the actions follow: the one opening the page or, when the recorder was turned on
+ * with the page already open, the end of the statement creating the context.
+ */
+function lastBoilerplateLine(lines: string[]): number {
+  const page = lines.findIndex((l) => /const page = await context\.newPage\(\);?/.test(l))
+  if (page >= 0) return page
+  const context = lines.findIndex((l) => /const context = await browser\.newContext\(/.test(l))
+  return context < 0 ? -1 : lines.findIndex((l, i) => i >= context && /\);?\s*$/.test(l))
 }
 
 function sameUrl(a: string, b: string): boolean {

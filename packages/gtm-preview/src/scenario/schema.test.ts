@@ -102,6 +102,65 @@ describe('resolveScenario', () => {
   })
 })
 
+describe('consent path (issue 84)', () => {
+  const driver = './flows/consent/cookiebot-accept.mjs'
+
+  it('defaults to path none when the scenario says nothing about consent', () => {
+    expect(parseScenario(valid).consent).toEqual({ path: 'none' })
+    expect(parseScenario({ ...valid, consent: {} }).consent).toEqual({ path: 'none' })
+  })
+
+  it('accepts every path in its valid shape', () => {
+    for (const consent of [
+      { path: 'none' },
+      { path: 'accept', driver },
+      { path: 'decline', driver },
+      { path: 'gpc' },
+    ]) {
+      expect(parseScenario({ ...valid, consent }).consent).toEqual(consent)
+    }
+  })
+
+  it.each(['accept', 'decline'])('requires a driver for path %s', (path) => {
+    expect(() => parseScenario({ ...valid, consent: { path } })).toThrow(
+      new RegExp(`consent\\.driver: path ${path} needs a driver`),
+    )
+  })
+
+  it.each(['none', 'gpc'])('refuses a driver for path %s', (path) => {
+    expect(() => parseScenario({ ...valid, consent: { path, driver } })).toThrow(
+      new RegExp(`consent\\.driver: path ${path} clicks no banner`),
+    )
+  })
+
+  it('refuses an unknown path and an unknown field', () => {
+    expect(() => parseScenario({ ...valid, consent: { path: 'inject' } })).toThrow(/consent\.path/)
+    expect(() => parseScenario({ ...valid, consent: { path: 'gpc', inject: true } })).toThrow(
+      /consent: .*inject/,
+    )
+  })
+
+  it('goes with steps and with a flow driver', () => {
+    const consent = { path: 'accept', driver }
+    expect(parseScenario({ ...valid, consent }).steps).toHaveLength(2)
+    expect(parseScenario({ ...valid, steps: [], driver: './flows/home.mjs', consent }).driver).toBe(
+      './flows/home.mjs',
+    )
+  })
+
+  it('resolves the consent driver relative to the scenario file, apart from the flow driver', () => {
+    const env = { GTM_AUTH_EXAMPLE: 'abc' }
+    const s = resolveScenario(
+      parseScenario({ ...valid, consent: { path: 'accept', driver } }),
+      env,
+      '/tmp/scenarios',
+    )
+    expect(s.consentDriverPath).toBe('/tmp/scenarios/flows/consent/cookiebot-accept.mjs')
+    expect(s.driverPath).toBeUndefined()
+    expect(resolveScenario(parseScenario(valid), env).consentDriverPath).toBeUndefined()
+  })
+})
+
 describe('more than one container (task-20)', () => {
   const base = {
     name: 'two',
