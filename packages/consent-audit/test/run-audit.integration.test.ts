@@ -8,8 +8,9 @@ import { parseScenario, resolveScenario, runnableFromEnv } from '@anthnyalxndr/g
 import { chromium } from 'playwright'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { main } from '../src/cli/main'
-import { NO_CLICK_WARNING } from '../src/phases'
+import { MONITOR_LOST_WARNING, NO_CLICK_WARNING } from '../src/phases'
 import { AuditUsageError, runAudit } from '../src/run'
+import { MONITOR_MISSING } from '../src/session-evidence'
 import {
   ConsentAuditReportSchema,
   EvidenceManifestSchema,
@@ -189,6 +190,31 @@ describe.skipIf(!enabled)('runAudit with no container (needs Chromium)', () => {
     expect(String(error)).not.toContain('short')
     expect(await readdir(dir)).toEqual([])
   })
+
+  it('ends a run whose page erased the click monitor before the consent choice', async () => {
+    const report = await audit(
+      'accept',
+      { startUrl: site.baseUrl + '/rewrites.html' },
+      fixture('fixtures/drivers/cta.mjs'),
+    )
+    expect(report.failed).toBe('run')
+    expect(report.warnings[0]).toBe(
+      `The run ended early: ${MONITOR_MISSING}. The evidence covers only the phases captured before that.`,
+    )
+    expect(report.phases.map((w) => w.phase)).toEqual(['before-consent'])
+  }, 60_000)
+
+  it('warns when the page erases the click monitor during the consent wait', async () => {
+    const report = await audit(
+      'accept',
+      { startUrl: site.baseUrl + '/slow-banner.html' },
+      fixture('fixtures/drivers/erase-between-clicks.mjs'),
+    )
+    expect(report).not.toHaveProperty('failed')
+    // The first click alone was seen, which would otherwise pass for the choice with no warning.
+    expect(report.warnings).toEqual([MONITOR_LOST_WARNING])
+    expect(report.phases.map((w) => w.phase)).toEqual(['before-consent', 'after-consent', 'end'])
+  }, 60_000)
 
   it('reports a consent driver that fails as a run that ended early, with what it captured', async () => {
     const report = await audit('accept', {}, THROWS)

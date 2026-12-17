@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture that rewrites its document once loaded</title>
+  </head>
+  <body>
+    <h1>Fixture that rewrites its document once loaded</h1>
+    <script>
+      // document.open() keeps the document and the window, and erases every listener on the
+      // window, whichever world added it. So the click monitor stops without a new document.
+      addEventListener('load', function () {
+        setTimeout(function () {
+          document.open()
+          document.write('<button id="cta">Call to action</button>')
+          document.close()
+        }, 0)
+      })
+    </script>
+  </body>
+</html>

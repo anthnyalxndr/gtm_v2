@@ -119,18 +119,33 @@ phases captured before that."
   CDP session for that frame and sets the monitor up there too, once per target. A click in such a
   frame between its navigation and that setup is not seen; the report then warns as for any
   missing click. Tests cover a same-origin frame and a cross-origin frame in both cases.
+- What the page can still do to the monitor is checked, not prevented. `document.open()` erases
+  every listener on the window, whichever world added it, and creates no new document, so the
+  monitor's script does not run again although its globals survive. A monitor installed after the
+  page's own scripts can lose a click to a window capture listener the page added first. So the
+  monitor records whether it ran while the document was loading and before any script element
+  (`early`), and `live()` requires that and dispatches a probe: an event of a type only the monitor
+  knows, with a random name per target, sent from the monitor world to the same listener. The page
+  sees no click and nothing is counted.
 - The monitor is set up when the context opens a page, while gtm-preview already navigates it,
-  since gtm-preview has no hook between `newPage` and the first `goto`. `runImmediately` installs
-  it in the document already loading. Before a consent driver runs, `afterLoad` checks through the
-  CDP session that the monitor runs in the main frame. If it does not, the run ends with `failed:
-'run'` and the warning "The run ended early: the tool's click monitor was not running in the
-  page before the consent choice, … Repeat the run." Paths none and gpc click nothing that times a
-  choice, so they skip the check.
+  because gtm-preview has no hook between `newPage` and the first `goto`. Its CDP commands are
+  sent together, and gtm-preview makes several calls of its own before navigating, so the setup
+  wins in practice; a test that navigated at once still saw it win 20 times in 20. Before a
+  consent driver runs, `afterLoad` asks `live()` about the main frame. If the monitor lost the
+  race, was erased, or never started, the run ends with `failed` set to `run` and the warning
+  "The run ended early: the tool's click monitor was not in place in the page from before the
+  page's own scripts, … Repeat the run." Paths none and gpc click nothing that times a choice, so
+  they skip the check. A gtm-preview hook awaited between `newPage` and `goto` would remove the
+  race; none is needed for correctness, since a lost race ends the run.
+- After each `waitForConsentUpdate`, the recorder asks `live()` again, once more after the next
+  document has started if the choice reloaded the page. If the page erased the monitor during the
+  wait, a later click may have gone unseen, and the report warns: "The page stopped the tool from
+  seeing clicks while the consent choice was being made, …". Without that check a driver that
+  clicks twice in one wait with the erase between would show one ordinary click and no warning.
 - Known limit: gtm-preview's own debug-record binding still goes through the main-world
   controller. A hostile page could push a fake `CONSENT_STATE` update and make
   `waitForConsentUpdate` resolve early, before the real update, so the consent driver and the
-  `after-consent` capture could run at a moment the page chose. This is tracked as the gtm-preview
-  record-binding issue.
+  `after-consent` capture could run at a moment the page chose. gtm-preview issue #97 tracks it.
 - The report warns unless exactly one trusted click was seen. The wording is PR 90's, in
   `src/phases.ts`, and the tests pin it. No click: "The tool saw no click while the consent choice
   was being made, …". More than one, or a scripted one: "The tool saw N clicks … (n ordinary, m

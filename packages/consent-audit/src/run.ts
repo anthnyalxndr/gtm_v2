@@ -108,7 +108,7 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
             throw new Error(MONITOR_MISSING)
           }
           log(`consent ${path}: ${driver}`)
-          const consentCtx = consentDriverContext(ctx, evidence.watchChoice)
+          const consentCtx = consentDriverContext(ctx, (wait) => evidence.watchChoice(wait, page))
           await runConsentDriver(consentDriver, driverPath, page, consentCtx)
           evidence.consentDriverDone()
           await settle(page)

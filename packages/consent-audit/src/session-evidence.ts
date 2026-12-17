@@ -1,10 +1,17 @@
 import { readFile, rm } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { BrowserContext, BrowserContextOptions, CDPSession, Frame, Page } from 'playwright'
 import { contextOptionsFor, startEvidence } from './evidence'
 import type { WatchChoice } from './driver'
-import { choiceOf, choiceWarnings, omittedWarnings, phaseWindows, type Click } from './phases'
+import {
+  MONITOR_LOST_WARNING,
+  choiceOf,
+  choiceWarnings,
+  omittedWarnings,
+  phaseWindows,
+  type Click,
+} from './phases'
 import type { CookieSnapshot, Evidence, EvidenceFile, Phase, PhaseWindow } from './types'
 
 /** The isolated world the click monitor lives in. Page scripts run in the main world. */
@@ -16,26 +23,58 @@ const MARKER = '__consentAuditMonitor'
  * The script that reports every click a frame receives. It runs in its own isolated world, which
  * shares the DOM with the page but none of its JavaScript, before any page script and in every
  * frame. The capture phase on the window comes first, so no handler of the page can act on a
- * click or stop it before it is reported.
+ * click or stop it before it is reported, provided the script ran before the page's own.
  *
  * The site under audit is not trusted. A page that could reach the reporting function could
  * report a click that never happened, or replace it so the real click goes unreported, and move
  * the boundary without a warning. Nothing of the main world can reach this world, the binding is
  * exposed to this world only, and `isTrusted` cannot be forged from any world.
+ *
+ * What the page can still do is visible, so the monitor records it for `live()` to check:
+ * - `early`: the script ran while the document was loading and before any script element. When
+ *   it runs later (the CDP setup lost the first navigation and `runImmediately` installed it), a
+ *   window capture listener the page added first could stop a click before the monitor saw it.
+ * - `listening()`: `document.open()` erases every listener on the window, whichever world added
+ *   it, without a new document, so the script does not run again and its globals survive. The
+ *   probe dispatches an event of a type only this script knows to the same listener, and reports
+ *   whether it answered. The probe is not a click, so the page sees nothing and nothing is counted.
  */
-export function clickMonitorScript(): string {
+export function clickMonitorScript(
+  probe = `consent-audit-probe-${randomBytes(8).toString('hex')}`,
+): string {
+  const marker = JSON.stringify(MARKER)
   return `(() => {
-  if (globalThis[${JSON.stringify(MARKER)}]) return;
-  globalThis[${JSON.stringify(MARKER)}] = true;
-  window.addEventListener('click', (e) => {
+  if (globalThis[${marker}]) return;
+  const probe = ${JSON.stringify(probe)};
+  const early = document.readyState === 'loading' && document.scripts.length === 0;
+  let heard = false;
+  const onEvent = (e) => {
+    if (e.type === probe) { heard = true; return; }
     globalThis[${JSON.stringify(BINDING)}](e.isTrusted ? 'trusted' : 'scripted');
-  }, true);
+  };
+  window.addEventListener('click', onEvent, true);
+  window.addEventListener(probe, onEvent, true);
+  globalThis[${marker}] = {
+    early,
+    listening() {
+      heard = false;
+      window.dispatchEvent(new Event(probe));
+      return heard;
+    },
+  };
 })()`
 }
 
-/** The error that ends a run whose click monitor is not running when the choice is about to be made. */
+/** What `live()` asks the monitor world of the main frame. */
+const LIVE_CHECK = `(() => {
+  const m = globalThis[${JSON.stringify(MARKER)}];
+  return !!m && m.early === true && m.listening() === true &&
+    typeof globalThis[${JSON.stringify(BINDING)}] === 'function';
+})()`
+
+/** The error that ends a run whose click monitor is not in place when the choice is about to be made. */
 export const MONITOR_MISSING =
-  "the tool's click monitor was not running in the page before the consent choice, so this run cannot say when the choice was made. Repeat the run"
+  "the tool's click monitor was not in place in the page from before the page's own scripts, so this run cannot say when the consent choice was made. Repeat the run"
 
 export interface SessionEvidenceRecorder {
   /** For `newContext`, so every page the session opens is recorded. */
@@ -57,8 +96,11 @@ export interface SessionEvidenceRecorder {
    * Watch the consent driver make its click. The last click the page receives from the driver
    * before GTM records the update is the choice, and it ends `before-consent`. A click that a
    * script makes counts only when there is no other.
+   *
+   * Given the page, it asks once the wait ends whether the click monitor still runs there. A page
+   * that erased it during the wait (`document.open()`) could hide a click, so the report warns.
    */
-  watchChoice: WatchChoice
+  watchChoice(wait: Parameters<WatchChoice>[0], page?: Page): Promise<void>
   /** The consent driver has returned. Ends `before-consent` here if no choice was seen. */
   consentDriverDone(): void
   /** Close the context if it is open and write the manifest. */
@@ -143,6 +185,19 @@ export async function startSessionEvidence(opts: {
       .catch(() => undefined)
   }
 
+  // The click monitor stopped answering during a wait, so a click may have gone unseen.
+  let monitorLost = false
+  /**
+   * Whether the monitor still runs after a wait. A choice that reloads the page leaves it between
+   * documents for a moment, so a first no is asked again once the new document has started.
+   */
+  const stillLive = async (page: Page) => {
+    if (await recorder.monitorLive(page)) return true
+    await page.waitForLoadState('domcontentloaded').catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    return recorder.monitorLive(page)
+  }
+
   const recorder: SessionEvidenceRecorder = {
     contextOptions: contextOptionsFor(dir),
 
@@ -168,12 +223,13 @@ export async function startSessionEvidence(opts: {
       captured.push({ phase, at: Date.now() })
     },
 
-    async watchChoice(wait) {
+    async watchChoice(wait, page) {
       const before = clicks.length
       try {
         await wait()
       } finally {
         waits.push(clicks.slice(before))
+        if (page && !(await stillLive(page))) monitorLost = true
       }
     },
 
@@ -192,6 +248,7 @@ export async function startSessionEvidence(opts: {
       const choice = choiceOf(waits)
       const warnings = [
         ...omittedWarnings(omitted),
+        ...(monitorLost ? [MONITOR_LOST_WARNING] : []),
         ...choiceWarnings({
           driverDone: driverDoneAt !== undefined,
           afterConsent: captured.some(({ phase }) => phase === 'after-consent'),
@@ -229,7 +286,7 @@ interface Monitor {
  * Install the click monitor through a CDP session of one target: a binding that only the
  * monitor's world can call, and the script, for every new document and the current one.
  */
-async function startMonitor(
+export async function startMonitor(
   session: CDPSession,
   onClick: (trusted: boolean) => void,
 ): Promise<Monitor> {
@@ -244,15 +301,19 @@ async function startMonitor(
       onClick(payload === 'trusted')
     }
   })
-  // Without the Page domain enabled, the script would not run in documents loaded later.
-  await session.send('Page.enable')
-  await session.send('Runtime.enable')
-  await session.send('Runtime.addBinding', { name: BINDING, executionContextName: MONITOR_WORLD })
-  await session.send('Page.addScriptToEvaluateOnNewDocument', {
-    source: clickMonitorScript(),
-    worldName: MONITOR_WORLD,
-    runImmediately: true,
-  })
+  // Sent together, not one after another: the setup races gtm-preview's first navigation, and
+  // CDP runs a session's commands in order anyway. Without the Page domain enabled, the script
+  // would not run in documents loaded later.
+  await Promise.all([
+    session.send('Page.enable'),
+    session.send('Runtime.enable'),
+    session.send('Runtime.addBinding', { name: BINDING, executionContextName: MONITOR_WORLD }),
+    session.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: clickMonitorScript(),
+      worldName: MONITOR_WORLD,
+      runImmediately: true,
+    }),
+  ])
   return {
     async live() {
       try {
@@ -260,7 +321,7 @@ async function startMonitor(
         const contextId = worlds.get(frameTree.frame.id)
         if (contextId === undefined) return false
         const { result } = await session.send('Runtime.evaluate', {
-          expression: `globalThis[${JSON.stringify(MARKER)}] === true && typeof globalThis[${JSON.stringify(BINDING)}] === 'function'`,
+          expression: LIVE_CHECK,
           contextId,
           returnByValue: true,
         })

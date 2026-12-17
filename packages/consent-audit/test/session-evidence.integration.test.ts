@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { startSessionEvidence, type SessionEvidenceRecorder } from '../src/session-evidence'
+import { MONITOR_LOST_WARNING } from '../src/phases'
+import {
+  startMonitor,
+  startSessionEvidence,
+  type SessionEvidenceRecorder,
+} from '../src/session-evidence'
 import type { EvidenceManifest } from '../src/types'
 import { startFixtureSite, type FixtureSite } from './fixtures/site/server'
 
@@ -34,6 +39,9 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
       (route) => route.abort(),
     )
     page = await context.newPage()
+    // gtm-preview makes several calls between newPage and its first goto, which gives the click
+    // monitor time to be set up. Waiting for it here does the same.
+    await evidence.monitorLive(page)
     await page.goto(site.baseUrl + '/')
   }
   beforeEach(async () => {
@@ -418,6 +426,76 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect(await evidence.monitorLive(page)).toBe(true)
     await page.goto(site.baseUrl + '/page2.html')
     expect(await evidence.monitorLive(page)).toBe(true)
+  })
+
+  const rewrite = () =>
+    page.evaluate(() => {
+      document.open()
+      document.write('<button id="cta">Call to action</button>')
+      document.close()
+    })
+
+  it('knows the click monitor is gone once the page rewrites its document', async () => {
+    expect(await evidence.monitorLive(page)).toBe(true)
+    // No new document, so the monitor's globals survive, but its listener does not.
+    await rewrite()
+    expect(await evidence.monitorLive(page)).toBe(false)
+  })
+
+  it('asks the monitor whether it listens without the page seeing an event', async () => {
+    await page.evaluate(() => {
+      const g = globalThis as unknown as { seen: string[] }
+      g.seen = []
+      for (const type of ['click', 'consent-audit-probe']) {
+        addEventListener(type, (e) => g.seen.push(e.type), true)
+        document.addEventListener(type, (e) => g.seen.push(e.type), true)
+      }
+    })
+    for (let i = 0; i < 3; i++) expect(await evidence.monitorLive(page)).toBe(true)
+    expect(await page.evaluate(() => (globalThis as unknown as { seen: string[] }).seen)).toEqual(
+      [],
+    )
+    await evidence.capture('before-consent', page)
+    await evidence.capture('end', page)
+    expect((await evidence.finish()).warnings).toEqual([])
+  })
+
+  it('warns when the page erases the monitor between two clicks of one wait', async () => {
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click('#cta')
+      await rewrite()
+      await page.click('#cta')
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    // Only the first click was seen: alone it would pass for the choice, with no warning.
+    expect((await evidence.finish()).warnings).toEqual([MONITOR_LOST_WARNING])
+  })
+
+  it('does not warn after a wait that leaves the monitor running, through a navigation', async () => {
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click('#cta')
+      // A banner whose choice reloads the page.
+      await page.evaluate(() => location.reload())
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([])
+  })
+
+  it('knows the monitor came too late when it was installed after the page scripts ran', async () => {
+    // As if the setup had lost gtm-preview's first navigation: runImmediately installs it in a
+    // document whose scripts have run, where a listener of the page could come first.
+    const late = await browser.newContext()
+    const target = await late.newPage()
+    await target.goto(site.baseUrl + '/')
+    const monitor = await startMonitor(await late.newCDPSession(target), () => {})
+    expect(await monitor.live()).toBe(false)
+    // The next document gets it before any of its scripts.
+    await target.goto(site.baseUrl + '/page2.html')
+    expect(await monitor.live()).toBe(true)
   })
 
   it('knows the click monitor is missing from a page it did not set up', async () => {
