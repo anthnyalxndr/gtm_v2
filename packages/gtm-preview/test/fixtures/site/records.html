@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture that writes debug records itself</title>
+    <script>
+      // No container, so a session on this page needs no authorization code and no network. The
+      // page stands in for the debug build by pushing records of the same shape.
+      var nextId = 1
+      function record(eventName) {
+        var queue = window['google.tagmanager.debugui2.queue']
+        if (!queue) return
+        queue.push({
+          messageType: 'EVENT_STARTED',
+          key: { publicId: 'GTM-FIXTURE', groupId: '1', eventId: nextId++, eventName: eventName },
+        })
+      }
+      window.dataLayer = window.dataLayer || []
+      // What an init script left behind by the time the page's first script runs.
+      window.dataLayer.push({ event: 'page_script', initScriptValue: window.initScriptValue })
+      // The same record the button causes, so a test can tell an earlier one from a later one.
+      record('timer_done')
+    </script>
+  </head>
+  <body>
+    <h1>Fixture that writes debug records itself</h1>
+    <button id="start-timer">Start timer</button>
+    <script>
+      document.getElementById('start-timer').addEventListener('click', function () {
+        window.dataLayer.push({ event: 'timer_started' })
+        setTimeout(function () {
+          record('timer_done')
+        }, 300)
+      })
+    </script>
+  </body>
+</html>

@@ -1,6 +1,8 @@
 import { access } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
+import type { RawRecord } from './debug-queue'
+import { waitForRecord, type RecordStream } from './record-stream'
 import { waitForGtmEvent } from './steps'
 
 /** What a driver receives besides the page. */
@@ -10,6 +12,16 @@ export interface DriverContext {
    * `count` waits for that many occurrences, for a second click that fires the same event.
    */
   waitForEvent: (event: string, opts?: { timeoutMs?: number; count?: number }) => Promise<void>
+  /**
+   * Start `action` and resolve with the first debug record captured after it began for which
+   * `predicate` returns true. Records the page pushed earlier never count. Rejects when no such
+   * record has come, or the action has not finished, within `timeoutMs` (default 10 seconds).
+   */
+  waitForRecord: (
+    predicate: (record: RawRecord) => boolean,
+    action: () => unknown,
+    timeoutMs?: number,
+  ) => Promise<RawRecord>
   log: (line: string) => void
 }
 
@@ -54,10 +66,16 @@ export async function loadDriver(driverPath: string): Promise<Driver> {
   return mod.default as Driver
 }
 
-export function driverContext(page: Page, log: (line: string) => void): DriverContext {
+export function driverContext(
+  page: Page,
+  stream: Pick<RecordStream, 'subscribe'>,
+  log: (line: string) => void,
+): DriverContext {
   return {
     waitForEvent: (event, opts = {}) =>
       waitForGtmEvent(page, event, opts.timeoutMs ?? 10_000, opts.count ?? 1),
+    waitForRecord: (predicate, action, timeoutMs) =>
+      waitForRecord(stream, predicate, action, timeoutMs),
     log,
   }
 }
@@ -66,10 +84,10 @@ export async function runDriver(
   driver: Driver,
   driverPath: string,
   page: Page,
-  log: (line: string) => void,
+  ctx: DriverContext,
 ): Promise<void> {
   try {
-    await driver(page, driverContext(page, log))
+    await driver(page, ctx)
   } catch (err) {
     if (err instanceof DriverError) throw err
     throw new DriverError(driverPath, err instanceof Error ? err.message : String(err), {

@@ -28,8 +28,9 @@ A scenario is a JSON file the `run` command executes. Fields:
 - `driver`: instead of `steps`, the path (relative to the scenario file) of a module whose
   default export is `async (page, ctx) => {}`. `page` is the Playwright page with the
   container already instrumented; `ctx.waitForEvent(name)` resolves when GTM reports that
-  event. A driver is code the CLI executes with your permissions. A scenario may not have both
-  `steps` and a `driver`.
+  event, and `ctx.waitForRecord(predicate, action)` performs the action and resolves with the
+  first matching debug record that follows it. A driver is code the CLI executes with your
+  permissions. A scenario may not have both `steps` and a `driver`.
 
 ## Recording a driver
 

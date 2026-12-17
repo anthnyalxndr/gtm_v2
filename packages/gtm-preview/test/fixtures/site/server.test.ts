@@ -21,6 +21,15 @@ describe('fixture site', () => {
     expect(html).toContain("'GTM-OTHER99'")
     expect(html).not.toContain('__GTM_ID')
   })
+  it('echoes the headers a request carried', async () => {
+    const res = await fetch(site.baseUrl + '/request-headers', { headers: { 'x-fixture': 'yes' } })
+    expect(await res.json()).toMatchObject({ 'x-fixture': 'yes' })
+  })
+  it('serves a page without a container that writes debug records itself', async () => {
+    const html = await (await fetch(site.baseUrl + '/records.html')).text()
+    expect(html).toContain('google.tagmanager.debugui2.queue')
+    expect(html).not.toContain('googletagmanager.com')
+  })
   it('serves the second page and 404s for anything else', async () => {
     expect((await fetch(site.baseUrl + '/page2.html')).status).toBe(200)
     expect((await fetch(site.baseUrl + '/nope.html')).status).toBe(404)
