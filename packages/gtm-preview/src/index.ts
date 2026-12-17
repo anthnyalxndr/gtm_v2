@@ -3,19 +3,13 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, relative } from 'node:path'
 import { parseArgs, usage, type RunCommand } from './cli/parse-args'
+import { prepare } from './cli/prepare'
 import { buildTagAssistantExport } from './export/tag-assistant'
 import { readRawSession, writeJson, type SavedRawSession } from './export/write'
 import { buildReport } from './report/parse-records'
 import type { SessionReport } from './report/types'
 import { writeReport } from './report/write'
-import {
-  loadScenario,
-  runnableFromEnv,
-  ScenarioError,
-  type InstrumentedContainer,
-  type LoadedScenario,
-  type RunnableScenario,
-} from './scenario/schema'
+import { loadScenario, ScenarioError } from './scenario/schema'
 import { defaultCacheFile } from './auth/code-cache'
 import { EnvironmentCodeError, EnvironmentCodeResolver } from './auth/environment-codes'
 import { runWithCodeRetry } from './session/code-retry'
@@ -76,94 +70,6 @@ function summarise(report: SessionReport): string {
     )
   for (const err of report.errors) lines.push(`  warning: ${err}`)
   return lines.join('\n')
-}
-
-/** A code for each further container the scenario names, from the environment or the API. */
-async function resolveExtras(
-  loaded: LoadedScenario,
-  resolver: EnvironmentCodeResolver,
-  refresh: boolean,
-): Promise<InstrumentedContainer[]> {
-  const out: InstrumentedContainer[] = []
-  for (const spec of loaded.alsoInstrument) {
-    const fromEnv = loaded.authCodes?.[spec.id]
-    if (fromEnv && typeof spec.environment === 'number') {
-      out.push({
-        id: spec.id,
-        environment: spec.environment,
-        authCode: fromEnv,
-        codeSource: 'env',
-        authCodeEnv: spec.authCodeEnv,
-      })
-      continue
-    }
-    const code = await resolver.resolve(spec.id, spec.environment, { refresh })
-    console.error(
-      `also instrumenting ${spec.id}: environment ${code.environmentName || code.environmentId} (env-${code.environmentId}) code from ${code.source}`,
-    )
-    out.push({
-      id: spec.id,
-      environment: code.environmentId,
-      authCode: code.authCode,
-      codeSource: code.source,
-    })
-  }
-  return out
-}
-
-/** Turn a loaded scenario into a runnable one: code from the environment, or from the API. */
-async function prepare(
-  loaded: LoadedScenario,
-  resolver: EnvironmentCodeResolver,
-  refresh: boolean,
-  workspace?: string,
-): Promise<RunnableScenario> {
-  if (workspace) {
-    // The preview environment is a snapshot, so this runs immediately before every session.
-    const preview = await resolver.previewWorkspace(loaded.container.id, workspace)
-    console.error(
-      `workspace "${workspace}" previewed as env-${preview.environmentId}; no version created`,
-    )
-    return {
-      ...loaded,
-      authCode: preview.authCode,
-      container: { ...loaded.container, environment: preview.environmentId },
-      containers: [
-        {
-          id: loaded.container.id,
-          environment: preview.environmentId,
-          authCode: preview.authCode,
-          codeSource: preview.source,
-        },
-        ...(await resolveExtras(loaded, resolver, refresh)),
-      ],
-      environmentName: preview.environmentName,
-      environmentType: preview.environmentType ?? 'workspace',
-    }
-  }
-  if (loaded.container.authCodeEnv) return runnableFromEnv(loaded)
-  const code = await resolver.resolve(loaded.container.id, loaded.container.environment, {
-    refresh,
-  })
-  console.error(
-    `environment ${code.environmentName || code.environmentId} (env-${code.environmentId}) code from ${code.source}`,
-  )
-  return {
-    ...loaded,
-    authCode: code.authCode,
-    container: { ...loaded.container, environment: code.environmentId },
-    containers: [
-      {
-        id: loaded.container.id,
-        environment: code.environmentId,
-        authCode: code.authCode,
-        codeSource: code.source,
-      },
-      ...(await resolveExtras(loaded, resolver, refresh)),
-    ],
-    environmentName: code.environmentName,
-    environmentType: code.environmentType,
-  }
 }
 
 async function run(command: RunCommand): Promise<number> {
