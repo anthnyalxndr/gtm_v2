@@ -42,6 +42,9 @@ const MARKER = '__consentAuditMonitor'
  *   probes at once. If the listener is gone, it puts it back, marks the monitor healed and reports
  *   `lost`, so a page cannot erase it, hide a click, and navigate to a fresh monitor unnoticed.
  *   Healed is not whole: a listener the page added in the same task now comes first.
+ * - `blank`: the document is a child frame's initial about:blank. Ad tags fill such friendly
+ *   iframes with `document.open()` while the page loads, so their loss is reported apart, and
+ *   counts only if a click of a consent wait lands in that frame.
  */
 export function clickMonitorScript(
   probe = `consent-audit-probe-${randomBytes(8).toString('hex')}`,
@@ -51,6 +54,9 @@ export function clickMonitorScript(
   if (globalThis[${marker}]) return;
   const probe = ${JSON.stringify(probe)};
   const early = document.readyState === 'loading' && document.scripts.length === 0;
+  // A child frame's initial about:blank, which ad tags fill with document.open, write and close.
+  // Recorded now: after document.open() the document takes the URL of the page that opened it.
+  const blank = window !== window.top && location.href === 'about:blank';
   const report = (payload) => globalThis[${JSON.stringify(BINDING)}](payload);
   let heard = false;
   const onEvent = (e) => {
@@ -78,7 +84,7 @@ export function clickMonitorScript(
     if (monitor.listening()) return;
     install();
     monitor.healed = true;
-    report('lost');
+    report(blank ? 'lost-blank' : 'lost');
   }).observe(document, { childList: true });
 })()`
 }
@@ -176,9 +182,20 @@ export async function startSessionEvidence(opts: {
   const monitors = new Map<Page, Promise<Monitor | undefined>>()
   // A frame's monitor reported that the page erased its listener (it reinstalled it at once).
   let losses = 0
+  // Friendly iframes the page filled after they were created: their initial about:blank was
+  // rewritten, as ad tags do, which matters only if the choice is clicked in one of them.
+  const rewrittenBlank = new Set<string>()
+  // The frame of each click, in the order of `clicks`, when CDP named it.
+  const clickFrames: (string | undefined)[] = []
   const onClick: MonitorEvents = {
-    click: (trusted) => clicks.push({ at: Date.now(), trusted }),
-    lost: () => void losses++,
+    click: (trusted, frame) => {
+      clicks.push({ at: Date.now(), trusted })
+      clickFrames.push(frame)
+    },
+    lost: (frame, blank) => {
+      if (blank && frame) rewrittenBlank.add(frame)
+      else losses++
+    },
   }
   // Targets that have a monitor of their own, so a frame is never watched twice.
   const targets = new Set<string>()
@@ -251,12 +268,16 @@ export async function startSessionEvidence(opts: {
       try {
         await wait()
       } finally {
+        // Taken before anything is awaited, so a later click is not part of this wait.
         waits.push(clicks.slice(before))
-        // A loss in any frame up to now counts: the listener was back at once, but a listener of
-        // the page added in the same task as document.open() comes before it and can stop a click.
-        // The check of the main frame also asks CDP, after the reports sent before it.
+        const frames = clickFrames.slice(before)
+        // A loss up to now counts: the listener was back at once, but a listener of the page added
+        // in the same task as document.open() comes before it and can stop a click. The check of
+        // the main frame also asks CDP, after the reports sent before it.
         if (page && !(await stillLive(page))) monitorLost = true
         if (losses > 0) monitorLost = true
+        // A rewritten friendly iframe counts only when a click of this wait landed in it.
+        if (frames.some((f) => f !== undefined && rewrittenBlank.has(f))) monitorLost = true
       }
     },
 
@@ -309,28 +330,39 @@ interface Monitor {
   live(): Promise<boolean>
 }
 
+/** What a monitor reports, from any frame it runs in, with that frame's CDP id when known. */
+export interface MonitorEvents {
+  click(trusted: boolean, frame: string | undefined): void
+  /**
+   * The page erased the monitor's listener in a frame. It was put back in the same microtask.
+   * `blank` when the frame was a child's initial about:blank, as a friendly iframe is.
+   */
+  lost(frame: string | undefined, blank: boolean): void
+}
+
 /**
  * Install the click monitor through a CDP session of one target: a binding that only the
  * monitor's world can call, and the script, for every new document and the current one.
  */
-/** What a monitor reports, from any frame it runs in. */
-export interface MonitorEvents {
-  click(trusted: boolean): void
-  /** The page erased the monitor's listener in a frame. It was put back in the same microtask. */
-  lost(): void
-}
-
 export async function startMonitor(session: CDPSession, events: MonitorEvents): Promise<Monitor> {
   // The newest context of the monitor's world in each frame, to ask it whether it runs.
   const worlds = new Map<string, number>()
+  // And the frame of each of those contexts, to say where a click or a loss came from.
+  const frameOf = new Map<number, string>()
   session.on('Runtime.executionContextCreated', ({ context }) => {
     const frameId = (context.auxData as { frameId?: string } | undefined)?.frameId
-    if (context.name === MONITOR_WORLD && frameId) worlds.set(frameId, context.id)
+    if (context.name === MONITOR_WORLD && frameId) {
+      worlds.set(frameId, context.id)
+      frameOf.set(context.id, frameId)
+    }
   })
-  session.on('Runtime.bindingCalled', ({ name, payload }) => {
+  session.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
     if (name !== BINDING) return
-    if (payload === 'trusted' || payload === 'scripted') events.click(payload === 'trusted')
-    else if (payload === 'lost') events.lost()
+    const frame = frameOf.get(executionContextId)
+    if (payload === 'trusted' || payload === 'scripted') events.click(payload === 'trusted', frame)
+    else if (payload === 'lost' || payload === 'lost-blank') {
+      events.lost(frame, payload === 'lost-blank')
+    }
   })
   // Sent together, not one after another: the setup races gtm-preview's first navigation, and
   // CDP runs a session's commands in order anyway. Without the Page domain enabled, the script

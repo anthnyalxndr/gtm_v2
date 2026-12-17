@@ -516,6 +516,30 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect((await evidence.finish()).warnings).toEqual([MONITOR_LOST_WARNING])
   })
 
+  it('does not blame the page for an ad that fills a friendly iframe while loading', async () => {
+    // Writing into a new iframe's initial about:blank erases that frame's monitor. Ad tags do it
+    // on many pages, so it says nothing about the choice, which here is made in the main frame.
+    await page.goto(site.baseUrl + '/friendly-iframe.html')
+    await page.frameLocator('iframe').locator('#ad').waitFor()
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(() => page.click('#cta'), page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([])
+  })
+
+  it('warns when a click of the wait lands in a friendly iframe the page rewrote', async () => {
+    // The same rewrite, but the choice is made in that frame, so a click there could be hidden.
+    await page.goto(site.baseUrl + '/friendly-iframe.html')
+    const frame = page.frameLocator('iframe')
+    await frame.locator('#ad').waitFor()
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(() => frame.locator('#ad').click(), page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([MONITOR_LOST_WARNING])
+  })
+
   it('does not warn after a wait that leaves the monitor running, through a navigation', async () => {
     await evidence.capture('before-consent', page)
     await evidence.watchChoice(async () => {

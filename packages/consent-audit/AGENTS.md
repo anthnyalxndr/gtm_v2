@@ -147,10 +147,22 @@ phases captured before that."
 - After each `waitForConsentUpdate`, the recorder asks `live()` about the main frame again, once
   more after the next document has started if the choice reloaded the page. If that fails, or any
   frame reported a loss before the wait ended, the report warns: "The page stopped the tool from
-  seeing clicks while the consent choice was being made, …". A loss counts whenever it happened
-  before the end of the last wait, so a frame that rewrites itself while loading (some ads do)
-  also gives the warning. Without these checks, a driver that clicks twice in one wait with an
-  erase between would show one ordinary click and no warning.
+  seeing clicks while the consent choice was being made, …". A loss in the main frame, or in any
+  frame whose document is not a child's initial about:blank, counts whenever it happened before
+  the end of the wait. Without these checks, a driver that clicks twice in one wait with an erase
+  between would show one ordinary click and no warning.
+- Friendly iframes are the exception. Ad tags commonly add an iframe with no `src` and fill its
+  initial about:blank with `document.open()`, `write` and `close` while the page loads. That
+  erases the frame's monitor but says nothing about the choice, and a counsel-facing report must
+  not say the page interfered when it did not. So the monitor records at install whether its
+  document is a child frame's initial about:blank, reports such a loss apart (`lost-blank`), and
+  Node tells clicks and losses apart by frame through the CDP execution context they came from. A
+  rewritten friendly iframe gives the warning only if a click of a consent wait lands in that
+  frame, so a page that rewrote a banner frame this way is still caught. A listener of the page
+  added in that frame ahead of the healed monitor could stop the choice click unseen; with no other
+  click seen, the report gives the no-click warning. The tests "does not blame the page for an ad
+  that fills a friendly iframe while loading" and "warns when a click of the wait lands in a
+  friendly iframe the page rewrote" pin the rule.
 - Known limit: gtm-preview's own debug-record binding still goes through the main-world
   controller. A hostile page could push a fake `CONSENT_STATE` update and make
   `waitForConsentUpdate` resolve early, before the real update, so the consent driver and the
