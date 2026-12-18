@@ -117,9 +117,15 @@ export function code(value: string): string {
  * to `cell`, which escapes them inside tables.
  */
 export function text(value: string): string {
-  return flatten(value)
-    .replace(/&/g, '&amp;')
-    .replace(/[\\`*_[\]<>~]/g, (c) => `\\${c}`)
+  return (
+    flatten(value)
+      .replace(/&/g, '&amp;')
+      .replace(/[\\`*_[\]<>~]/g, (c) => `\\${c}`)
+      // Where the value starts a list item, a leading marker would open a heading, list or
+      // break inside it, and leading spaces would let one in further along.
+      .replace(/^\s+/, '')
+      .replace(/^(?:[#+\-=]|\d+[.)])/, (m) => `${m.slice(0, -1)}\\${m.slice(-1)}`)
+  )
 }
 
 /** Text made safe for one table cell. */

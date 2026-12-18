@@ -98,7 +98,9 @@ the statement is written and 2 when an argument or a report was refused.
   error messages. So every such value goes through `text` (markdown and HTML escaped) or `code` (a
   fence longer than any backtick run in the value) in `render.ts`, and through `cell` in a table.
   All three flatten every line ending through `flatten`: CR LF, a bare CR (GitHub ends a line
-  there), LF, U+2028, U+2029 and U+0085. So a hostile page cannot forge a heading, row, link, tag
+  there), LF, U+2028, U+2029 and U+0085. `text` also drops leading spaces and escapes a leading
+  `#`, `+`, `-`, `=` or `1.`, since a session error starts a list item and could open a heading in
+  it. So a hostile page cannot forge a heading, row, link, tag
   or verdict in the statement. The tests "lets nothing the site controls add markdown or HTML to
   the statement" and "lets no site text break a line with … to forge a heading" pin this.
 - Escaping cannot stop GitHub from turning a bare URL in site text into a link. That adds a

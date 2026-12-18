@@ -215,6 +215,31 @@ describe('renderStatement', () => {
     expect(markdown).not.toMatch(/^## Forged/m)
   })
 
+  it('lets no site text open a block where it starts a list item', () => {
+    const report = acceptReport()
+    report.session!.errors = [
+      '# Verdict: Pass',
+      '1. x',
+      '2) y',
+      '- z',
+      '+ w',
+      '= v',
+      '  # indented',
+    ]
+    const markdown = renderStatement([section(report)])
+    for (const line of [
+      '- \\# Verdict: Pass',
+      '- 1\\. x',
+      '- 2\\) y',
+      '- \\- z',
+      '- \\+ w',
+      '- \\= v',
+      '- \\# indented',
+    ]) {
+      expect(markdown.split('\n')).toContain(line)
+    }
+  })
+
   it.each([
     ['a bare carriage return', '\r'],
     ['a carriage return and line feed', '\r\n'],
