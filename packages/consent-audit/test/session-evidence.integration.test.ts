@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { MONITOR_LOST_WARNING } from '../src/phases'
+import { MONITOR_LOST_WARNING, QUESTION_TIMEOUT_WARNING } from '../src/phases'
 import {
   startMonitor,
   startSessionEvidence,
@@ -175,6 +175,43 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect(phases[0]!.until).toBeLessThanOrEqual(landed)
   })
 
+  it('sees a choice a banner takes on pointerdown, though no click follows', async () => {
+    // Some banners record the choice when the pointer goes down and remove the button, so no
+    // click event ever fires. With an earlier click in the same wait, that click alone would pass
+    // for the choice, about a second early, with no warning.
+    await setBody(
+      '<button id="settings">Settings</button><button id="allow">Allow</button>' +
+        '<script></script>',
+    )
+    await page.evaluate(() => {
+      const allow = document.getElementById('allow')!
+      allow.addEventListener('pointerdown', () => allow.remove())
+    })
+    await evidence.capture('before-consent', page)
+    let between = 0
+    let pressed = 0
+    await evidence.watchChoice(async () => {
+      await page.click('#settings')
+      await tick()
+      between = Date.now()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      await page.click('#allow')
+      await tick()
+      pressed = Date.now()
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    const { phases, warnings } = await evidence.finish()
+    expect(warnings).toEqual([
+      expect.stringMatching(
+        /1 click .*\(1 ordinary, 0 made by a script, 1 press of the pointer with no click after it\) and cannot tell for certain/,
+      ),
+    ])
+    // The boundary is the press, the last thing the visitor did.
+    expect(phases[0]!.until).toBeGreaterThan(between + 250)
+    expect(phases[0]!.until).toBeLessThanOrEqual(pressed)
+  })
+
   it('does not take a click the page makes itself after the choice for the choice', async () => {
     await evidence.capture('before-consent', page)
     let landed = 0
@@ -253,7 +290,10 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     evidence.consentDriverDone()
     await evidence.capture('after-consent', page)
     expect((await evidence.finish()).warnings).toEqual([
-      expect.stringMatching(/1 click .*\(0 ordinary, 1 made by a script\).*wrong phase/),
+      // The press on the button is seen, so the report counts it and the boundary is there.
+      expect.stringMatching(
+        /1 click .*\(0 ordinary, 1 made by a script, 1 press of the pointer with no click after it\).*wrong phase/,
+      ),
     ])
   })
 
@@ -539,6 +579,38 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     await evidence.capture('after-consent', page)
     expect((await evidence.finish()).warnings).toEqual([MONITOR_LOST_WARNING])
   })
+
+  it('does not hang when the browser never answers about a friendly iframe', async () => {
+    // A paused or busy frame may never answer the question about its listeners. The wait must
+    // still end, count the loss, and say why it did.
+    const ownDir = await scratch()
+    const own = await startSessionEvidence({ dir: ownDir, label: 'silent' })
+    const ctx = await browser.newContext(own.contextOptions)
+    const open = ctx.newCDPSession.bind(ctx)
+    ctx.newCDPSession = async (target) => {
+      const session = await open(target)
+      const send = session.send.bind(session) as (m: string, p?: object) => Promise<unknown>
+      ;(session as unknown as { send: typeof send }).send = (method, params) =>
+        method === 'DOMDebugger.getEventListeners' ? new Promise(() => {}) : send(method, params)
+      return session
+    }
+    await own.attach(ctx)
+    await ctx.route(
+      (url) => url.origin !== site.baseUrl,
+      (route) => route.abort(),
+    )
+    const p = await ctx.newPage()
+    await own.monitorLive(p)
+    await p.goto(site.baseUrl + '/friendly-iframe.html')
+    await p.frameLocator('iframe').locator('#ad').waitFor()
+    await own.capture('before-consent', p)
+    const started = Date.now()
+    await own.watchChoice(() => p.click('#cta'), p)
+    expect(Date.now() - started).toBeLessThan(10_000)
+    own.consentDriverDone()
+    await own.capture('after-consent', p)
+    expect((await own.finish()).warnings).toEqual([MONITOR_LOST_WARNING, QUESTION_TIMEOUT_WARNING])
+  }, 30_000)
 
   it('treats a friendly iframe that later loads a real URL like any other frame', async () => {
     // The exception follows the document, not the frame: the frame keeps its id when it

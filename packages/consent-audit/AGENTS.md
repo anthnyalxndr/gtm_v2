@@ -93,6 +93,16 @@ phases captured before that."
 - `before-consent` ends at the last trusted click (`isTrusted`) the page received while
   `waitForConsentUpdate` waited. A scripted click counts only when no trusted one was seen. When no
   click was seen, it ends when the driver returns. Without a driver it ends at its own capture.
+- The monitor also reports each trusted `pointerdown`. Some banners take the choice when the
+  button is pressed and remove it, or rewrite their frame, so no click event ever fires. With an
+  earlier click in the same wait, that click alone would pass for the choice, about a second early,
+  with no warning. So when a wait's trusted presses outnumber its trusted clicks, the last trusted
+  press or click of the wait is the choice and the report warns that it cannot tell which click
+  was the choice. A press followed by its click changes nothing. The test "sees a choice a banner
+  takes on pointerdown, though no click follows" pins this.
+- A consent wait should hold only the choice click. A driver that needs to open a settings panel
+  first makes that click before `waitForConsentUpdate`, as `scenarios/flows/consent/README.md`
+  says.
 - A wait that fails still counts the clicks the page received during it. A driver that clicks,
   times out waiting for the update and clicks again has made two clicks, and the report warns of
   both. PR 90 dropped the failed wait's clicks; this package keeps them because the click happened.
@@ -163,23 +173,29 @@ phases captured before that."
   before the monitor put its own back can run ahead of it and stop a click unseen, and a page that
   did that would leave the frame reporting no click at all, so Node asks CDP at once
   (`DOMDebugger.getEventListeners` on the window, from the frame's main-world context, which lists
-  the page's listeners) and counts the loss when the answer is yes or cannot be had. Each wait
-  awaits those answers before it decides. The exception follows the document, not the frame. A
-  frame keeps its id when it navigates, so clicks and losses are kept by the frame's id together
-  with the id of the monitor world's context in that document, and a friendly frame that later
-  loads a URL is treated like any frame loaded from a URL. The tests "does not blame the page for
-  an ad that fills a friendly iframe while loading", "warns when a click of the wait lands in a
-  friendly iframe the page rewrote", "treats a friendly iframe that later loads a real URL like
-  any other frame" and "warns when the page puts a listener ahead of the monitor in a friendly
-  iframe" pin the rule.
+  the page's listeners) and counts the loss when the answer is yes or cannot be had. A capture
+  `pointerdown` listener counts as well as a `click` one. Each wait awaits those answers before it
+  decides, but no longer than `CDP_QUESTION_MS` (3 seconds) each, since a paused or busy frame may
+  never answer. A question that times out counts the loss, and the report adds a warning that the
+  browser did not answer in time, so the reader knows why. The test "does not hang when the
+  browser never answers about a friendly iframe" pins this. The exception follows the document,
+  not the frame. A frame keeps its id when it navigates, so clicks and losses are kept by the
+  frame's id together with the id of the monitor world's context in that document, and a friendly
+  frame that later loads a URL is treated like any frame loaded from a URL. The tests "does not
+  blame the page for an ad that fills a friendly iframe while loading", "warns when a click of the
+  wait lands in a friendly iframe the page rewrote", "treats a friendly iframe that later loads a
+  real URL like any other frame" and "warns when the page puts a listener ahead of the monitor in
+  a friendly iframe" pin the rule.
 - Known limit: gtm-preview's own debug-record binding still goes through the main-world
   controller. A hostile page could push a fake `CONSENT_STATE` update and make
   `waitForConsentUpdate` resolve early, before the real update, so the consent driver and the
   `after-consent` capture could run at a moment the page chose. gtm-preview issue #97 tracks it.
-- The report warns unless exactly one trusted click was seen. The wording is PR 90's, in
-  `src/phases.ts`, and the tests pin it. No click: "The tool saw no click while the consent choice
-  was being made, …". More than one, or a scripted one: "The tool saw N clicks … (n ordinary, m
-  made by a script) and cannot tell for certain which click, if any, was the choice. …"
+- The report warns unless exactly one trusted click was seen and no press went without a click.
+  The wording is PR 90's, in `src/phases.ts`, and the tests pin it. No click: "The tool saw no
+  click while the consent choice was being made, …". More than one, a scripted one, or a press
+  with no click: "The tool saw N clicks … (n ordinary, m made by a script) and cannot tell for
+  certain which click, if any, was the choice. …", with ", k presses of the pointer with no click
+  after them" inside the parentheses when there were any.
 
 ## The evidence bundle
 

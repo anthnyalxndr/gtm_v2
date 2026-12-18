@@ -39,9 +39,12 @@ The two here click a Cookiebot banner by the element ids Cookiebot uses:
    trusts. A script's click counts only when there is no ordinary one, and anything other than a
    single ordinary click adds a warning to the report.
 
-5. If the banner needs two clicks (open the settings, then save), make both inside the one
-   `waitForConsentUpdate` call, or make the first before it. The last ordinary click seen during
-   the wait is taken as the choice, and the report warns that it saw more than one.
+5. Put only the choice click inside `waitForConsentUpdate`. If the banner needs two clicks (open
+   the settings, then save), make the first before the wait. Two clicks in one wait give a warning
+   that the tool cannot tell which was the choice. The tool also counts presses of the pointer,
+   since some banners take the choice when the button is pressed and remove it before a click
+   happens. A press with no click after it is then taken as the choice and also gives that
+   warning.
 
 `ctx` also has everything a gtm-preview flow driver gets: `ctx.waitForEvent(name)`,
 `ctx.waitForRecord(predicate, action)` and `ctx.log(line)`.

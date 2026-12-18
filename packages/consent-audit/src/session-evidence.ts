@@ -5,7 +5,9 @@ import type { BrowserContext, BrowserContextOptions, CDPSession, Frame, Page } f
 import { contextOptionsFor, startEvidence } from './evidence'
 import type { WatchChoice } from './driver'
 import {
+  CDP_QUESTION_MS,
   MONITOR_LOST_WARNING,
+  QUESTION_TIMEOUT_WARNING,
   choiceOf,
   choiceWarnings,
   omittedWarnings,
@@ -61,10 +63,12 @@ export function clickMonitorScript(
   let heard = false;
   const onEvent = (e) => {
     if (e.type === probe) { heard = true; return; }
+    if (e.type === 'pointerdown') { if (e.isTrusted) report('pointerdown'); return; }
     report(e.isTrusted ? 'trusted' : 'scripted');
   };
   const install = () => {
     window.addEventListener('click', onEvent, true);
+    window.addEventListener('pointerdown', onEvent, true);
     window.addEventListener(probe, onEvent, true);
   };
   const monitor = {
@@ -189,11 +193,13 @@ export async function startSessionEvidence(opts: {
   const rewrittenBlank = new Set<string>()
   // Those questions to CDP, still unanswered; a wait waits for them before it decides.
   const pending = new Set<Promise<void>>()
+  // One of them got no answer in time, so its loss was counted without knowing.
+  let questionTimedOut = false
   // The document of each click, in the order of `clicks`, when CDP named it.
   const clickDocs: (string | undefined)[] = []
   const onClick: MonitorEvents = {
-    click: (trusted, doc) => {
-      clicks.push({ at: Date.now(), trusted })
+    click: (trusted, doc, kind) => {
+      clicks.push({ at: Date.now(), trusted, ...(kind ? { kind } : {}) })
       clickDocs.push(doc)
     },
     lost: (doc, blank, pageListenerFirst) => {
@@ -201,8 +207,9 @@ export async function startSessionEvidence(opts: {
       rewrittenBlank.add(doc)
       // Only a capture listener the page added before the monitor put its own back can run ahead
       // of it and stop a click unseen, so it is asked about now. One added later runs after it.
-      const asked = pageListenerFirst().then((first) => {
-        if (first) losses++
+      const asked = pageListenerFirst().then((answer) => {
+        if (answer !== 'no') losses++
+        if (answer === 'timed-out') questionTimedOut = true
       })
       pending.add(asked)
       void asked.finally(() => pending.delete(asked))
@@ -309,6 +316,7 @@ export async function startSessionEvidence(opts: {
       const warnings = [
         ...omittedWarnings(omitted),
         ...(monitorLost ? [MONITOR_LOST_WARNING] : []),
+        ...(monitorLost && questionTimedOut ? [QUESTION_TIMEOUT_WARNING] : []),
         ...choiceWarnings({
           driverDone: driverDoneAt !== undefined,
           afterConsent: captured.some(({ phase }) => phase === 'after-consent'),
@@ -348,16 +356,25 @@ interface Monitor {
  * document of the same frame does not share.
  */
 export interface MonitorEvents {
-  click(trusted: boolean, doc: string | undefined): void
+  /** A click, or with `kind` a trusted press of the pointer (`pointerdown`). */
+  click(trusted: boolean, doc: string | undefined, kind?: 'pointerdown'): void
   /**
    * The page erased the monitor's listener in a document. It was put back in the same microtask.
    * `blank` when the document was a child frame's initial about:blank, as a friendly iframe's is.
-   * `pageListenerFirst` asks CDP whether the frame's window holds a capture click listener of the
-   * page, which would have been added ahead of the one the monitor put back. It answers true when
-   * it cannot tell.
+   * `pageListenerFirst` asks CDP whether the frame's window holds a capture click or press
+   * listener of the page, which would have been added ahead of the one the monitor put back. It
+   * answers `yes` when it cannot tell, and `timed-out` when CDP gave no answer in
+   * `CDP_QUESTION_MS`, so that a paused or busy frame cannot hold the run.
    */
-  lost(doc: string | undefined, blank: boolean, pageListenerFirst: () => Promise<boolean>): void
+  lost(
+    doc: string | undefined,
+    blank: boolean,
+    pageListenerFirst: () => Promise<ListenerAnswer>,
+  ): void
 }
+
+/** Whether a page listener may run ahead of the monitor: `timed-out` counts as `yes`. */
+export type ListenerAnswer = 'yes' | 'no' | 'timed-out'
 
 /**
  * Install the click monitor through a CDP session of one target: a binding that only the
@@ -384,6 +401,7 @@ export async function startMonitor(session: CDPSession, events: MonitorEvents): 
     const frame = frameOf.get(executionContextId)
     const doc = frame === undefined ? undefined : `${frame}/${executionContextId}`
     if (payload === 'trusted' || payload === 'scripted') events.click(payload === 'trusted', doc)
+    else if (payload === 'pointerdown') events.click(true, doc, 'pointerdown')
     else if (payload === 'lost' || payload === 'lost-blank') {
       events.lost(doc, payload === 'lost-blank', () => pageCaptureListener(frame))
     }
@@ -401,21 +419,37 @@ export async function startMonitor(session: CDPSession, events: MonitorEvents): 
       runImmediately: true,
     }),
   ])
-  /** Whether the frame's window holds a capture click listener of the page; true if unknown. */
-  const pageCaptureListener = async (frame: string | undefined) => {
+  /** Whether the frame's window holds a capture listener of the page, within the time limit. */
+  const pageCaptureListener = async (frame: string | undefined): Promise<ListenerAnswer> => {
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<ListenerAnswer>((resolve) => {
+      timer = setTimeout(() => resolve('timed-out'), CDP_QUESTION_MS)
+    })
+    try {
+      return await Promise.race([askListeners(frame), late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  /** The question itself; true if the answer cannot be had. */
+  const askListeners = async (frame: string | undefined): Promise<ListenerAnswer> => {
     const contextId = frame === undefined ? undefined : mainWorlds.get(frame)
-    if (contextId === undefined) return true
+    if (contextId === undefined) return 'yes'
     try {
       // `window` cannot be redefined by the page, so evaluating it runs none of the page's code.
       const { result } = await session.send('Runtime.evaluate', { expression: 'window', contextId })
-      if (!result.objectId) return true
+      if (!result.objectId) return 'yes'
       const { listeners } = await session.send('DOMDebugger.getEventListeners', {
         objectId: result.objectId,
       })
       await session.send('Runtime.releaseObject', { objectId: result.objectId }).catch(() => {})
-      return listeners.some((l) => l.type === 'click' && l.useCapture)
+      // A press is reported too, so a listener that could stop it counts as well.
+      const first = listeners.some(
+        (l) => l.useCapture && (l.type === 'click' || l.type === 'pointerdown'),
+      )
+      return first ? 'yes' : 'no'
     } catch {
-      return true
+      return 'yes'
     }
   }
   return {

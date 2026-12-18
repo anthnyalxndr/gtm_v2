@@ -13,6 +13,7 @@ import {
 
 const ordinary = (at: number): Click => ({ at, trusted: true })
 const scripted = (at: number): Click => ({ at, trusted: false })
+const press = (at: number): Click => ({ at, trusted: true, kind: 'pointerdown' })
 
 describe('choiceOf', () => {
   it('takes the last ordinary click of a wait for the choice', () => {
@@ -20,6 +21,7 @@ describe('choiceOf', () => {
       at: 20,
       ordinary: 2,
       scripted: 0,
+      unclicked: 0,
     })
   })
 
@@ -32,11 +34,21 @@ describe('choiceOf', () => {
   })
 
   it('takes a scripted click when the wait saw no ordinary one', () => {
-    expect(choiceOf([[scripted(5), scripted(8)]])).toEqual({ at: 8, ordinary: 0, scripted: 2 })
+    expect(choiceOf([[scripted(5), scripted(8)]])).toEqual({
+      at: 8,
+      ordinary: 0,
+      scripted: 2,
+      unclicked: 0,
+    })
   })
 
   it('leaves the choice unknown when no click was seen', () => {
-    expect(choiceOf([])).toEqual({ at: undefined, ordinary: 0, scripted: 0 })
+    expect(choiceOf([])).toEqual({
+      at: undefined,
+      ordinary: 0,
+      scripted: 0,
+      unclicked: 0,
+    })
     expect(choiceOf([[], []]).at).toBeUndefined()
   })
 
@@ -45,8 +57,41 @@ describe('choiceOf', () => {
       at: 40,
       ordinary: 1,
       scripted: 1,
+      unclicked: 0,
     })
     expect(choiceOf([[ordinary(10)], []]).at).toBe(10)
+  })
+
+  it('leaves the boundary at the click when each press was followed by one', () => {
+    expect(choiceOf([[press(9), ordinary(10), press(19), ordinary(20)]])).toEqual({
+      at: 20,
+      ordinary: 2,
+      scripted: 0,
+      unclicked: 0,
+    })
+  })
+
+  it('takes a press that no click followed for the choice, and counts it', () => {
+    // A banner that takes the choice on pointerdown and removes its button fires no click.
+    expect(choiceOf([[press(9), ordinary(10), press(50)]])).toEqual({
+      at: 50,
+      ordinary: 1,
+      scripted: 0,
+      unclicked: 1,
+    })
+  })
+
+  it('takes a press over a scripted click', () => {
+    expect(choiceOf([[scripted(5), press(9)]])).toEqual({
+      at: 9,
+      ordinary: 0,
+      scripted: 1,
+      unclicked: 1,
+    })
+  })
+
+  it('ignores a press when the clicks of the wait outnumber it', () => {
+    expect(choiceOf([[ordinary(10), ordinary(20)]]).unclicked).toBe(0)
   })
 })
 
@@ -137,8 +182,15 @@ describe('choiceWarnings', () => {
   const warn = (afterConsent: boolean, waits: Click[][], driverDone = true) =>
     choiceWarnings({ driverDone, afterConsent, choice: choiceOf(waits) })
 
+  it('cannot tell which click when a press had no click after it', () => {
+    expect(warn(true, [[press(0), ordinary(1), press(5)]])).toEqual([
+      'evidence: The tool saw 1 click while the consent choice was being made (1 ordinary, 0 made by a script, 1 press of the pointer with no click after it) and cannot tell for certain which click, if any, was the choice. Hits sent around the time of the choice may be in the wrong phase, in either direction.',
+    ])
+  })
+
   it('says nothing when exactly one ordinary click was seen', () => {
     expect(warn(true, [[ordinary(1)]])).toEqual([])
+    expect(warn(true, [[press(0), ordinary(1)]])).toEqual([])
   })
 
   it('says nothing when no consent driver ran', () => {
