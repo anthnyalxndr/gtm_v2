@@ -7,8 +7,8 @@ import type { WatchChoice } from './driver'
 import {
   CDP_QUESTION_MS,
   MONITOR_LOST_WARNING,
-  QUESTION_TIMEOUT_WARNING,
-  LIVE_TIMEOUT_WARNING,
+  BUSY_FRAME_WARNING,
+  BUSY_WARNING,
   choiceOf,
   choiceWarnings,
   omittedWarnings,
@@ -64,8 +64,10 @@ export function clickMonitorScript(
   let heard = false;
   const onEvent = (e) => {
     if (e.type === probe) { heard = true; return; }
-    if (e.type === 'pointerdown') { if (e.isTrusted) report('pointerdown'); return; }
-    report(e.isTrusted ? 'trusted' : 'scripted');
+    // Only the primary button chooses; a right or middle press is not an act on the banner.
+    if (e.type === 'pointerdown') { if (e.isTrusted && e.button === 0) report('pointerdown'); return; }
+    // A click no press made, as Enter or Space on a button makes, has a detail of 0.
+    report(e.isTrusted ? (e.detail === 0 ? 'key' : 'trusted') : 'scripted');
   };
   const install = () => {
     window.addEventListener('click', onEvent, true);
@@ -195,10 +197,12 @@ export async function startSessionEvidence(opts: {
   const rewrittenBlank = new Set<string>()
   // Those questions to CDP, still unanswered; a wait waits for them before it decides.
   const pending = new Set<Promise<void>>()
-  // One of them got no answer in time, so its loss was counted without knowing.
-  let questionTimedOut = false
-  // The check after a wait got no answer in time, so the monitor was counted as lost.
-  let liveTimedOut = false
+  // Those of them that got no answer in time, which a wait reports as a busy page.
+  let frameTimeouts = 0
+  // A rewritten frame went unanswered before a wait ended.
+  let busyFrame = false
+  // The check after a wait got no answer in time, twice.
+  let busyPage = false
   // The document of each click, in the order of `clicks`, when CDP named it.
   const clickDocs: (string | undefined)[] = []
   const onClick: MonitorEvents = {
@@ -212,8 +216,8 @@ export async function startSessionEvidence(opts: {
       // Only a capture listener the page added before the monitor put its own back can run ahead
       // of it and stop a click unseen, so it is asked about now. One added later runs after it.
       const asked = pageListenerFirst().then((answer) => {
-        if (answer !== 'no') losses++
-        if (answer === 'timed-out') questionTimedOut = true
+        if (answer === 'yes') losses++
+        if (answer === 'timed-out') frameTimeouts++
       })
       pending.add(asked)
       void asked.finally(() => pending.delete(asked))
@@ -297,9 +301,12 @@ export async function startSessionEvidence(opts: {
         // A loss up to now counts: the listener was back at once, but a listener of the page added
         // in the same task as document.open() comes before it and can stop a click. The check of
         // the main frame also asks CDP, after the reports sent before it.
+        // A check that got no answer says the page was busy, not that it did anything to the
+        // monitor, so it gets a warning of its own.
         const answer = page ? await stillLive(page) : 'live'
-        if (answer !== 'live') monitorLost = true
-        if (answer === 'timed-out') liveTimedOut = true
+        if (answer === 'missing') monitorLost = true
+        if (answer === 'timed-out') busyPage = true
+        if (frameTimeouts > 0) busyFrame = true
         if (losses > 0) monitorLost = true
         // A rewritten friendly iframe counts only when a click of this wait landed in it.
         if (docs.some((d) => d !== undefined && rewrittenBlank.has(d))) monitorLost = true
@@ -322,8 +329,8 @@ export async function startSessionEvidence(opts: {
       const warnings = [
         ...omittedWarnings(omitted),
         ...(monitorLost ? [MONITOR_LOST_WARNING] : []),
-        ...(monitorLost && questionTimedOut ? [QUESTION_TIMEOUT_WARNING] : []),
-        ...(monitorLost && liveTimedOut ? [LIVE_TIMEOUT_WARNING] : []),
+        ...(busyPage ? [BUSY_WARNING] : []),
+        ...(busyFrame ? [BUSY_FRAME_WARNING] : []),
         ...choiceWarnings({
           driverDone: driverDoneAt !== undefined,
           afterConsent: captured.some(({ phase }) => phase === 'after-consent'),
@@ -379,8 +386,8 @@ async function withinLimit<T>(ask: Promise<T>): Promise<T | 'timed-out'> {
  * document of the same frame does not share.
  */
 export interface MonitorEvents {
-  /** A click, or with `kind` a trusted press of the pointer (`pointerdown`). */
-  click(trusted: boolean, doc: string | undefined, kind?: 'pointerdown'): void
+  /** A click, a trusted click no press made (`key`), or a trusted primary press (`pointerdown`). */
+  click(trusted: boolean, doc: string | undefined, kind?: 'pointerdown' | 'key'): void
   /**
    * The page erased the monitor's listener in a document. It was put back in the same microtask.
    * `blank` when the document was a child frame's initial about:blank, as a friendly iframe's is.
@@ -424,7 +431,7 @@ export async function startMonitor(session: CDPSession, events: MonitorEvents): 
     const frame = frameOf.get(executionContextId)
     const doc = frame === undefined ? undefined : `${frame}/${executionContextId}`
     if (payload === 'trusted' || payload === 'scripted') events.click(payload === 'trusted', doc)
-    else if (payload === 'pointerdown') events.click(true, doc, 'pointerdown')
+    else if (payload === 'pointerdown' || payload === 'key') events.click(true, doc, payload)
     else if (payload === 'lost' || payload === 'lost-blank') {
       events.lost(doc, payload === 'lost-blank', () => pageCaptureListener(frame))
     }

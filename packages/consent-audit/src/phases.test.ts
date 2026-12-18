@@ -14,6 +14,8 @@ import {
 const ordinary = (at: number): Click => ({ at, trusted: true })
 const scripted = (at: number): Click => ({ at, trusted: false })
 const press = (at: number): Click => ({ at, trusted: true, kind: 'pointerdown' })
+/** A trusted click that no press made, as Enter or Space on a button makes. */
+const key = (at: number): Click => ({ at, trusted: true, kind: 'key' })
 
 describe('choiceOf', () => {
   it('takes the last ordinary click of a wait for the choice', () => {
@@ -88,6 +90,18 @@ describe('choiceOf', () => {
       scripted: 1,
       unclicked: 1,
     })
+  })
+
+  it('matches a press to a click by order, so a key click does not take its place', () => {
+    // The banner took the choice on the press; Enter on another button came a second later.
+    expect(choiceOf([[press(0), key(1077)]])).toEqual({
+      at: 1077,
+      ordinary: 1,
+      scripted: 0,
+      unclicked: 1,
+    })
+    // A click before a press is not that press's click either.
+    expect(choiceOf([[ordinary(0), press(500)]]).unclicked).toBe(1)
   })
 
   it('ignores a press when the clicks of the wait outnumber it', () => {
@@ -182,10 +196,14 @@ describe('choiceWarnings', () => {
   const warn = (afterConsent: boolean, waits: Click[][], driverDone = true) =>
     choiceWarnings({ driverDone, afterConsent, choice: choiceOf(waits) })
 
-  it('cannot tell which click when a press had no click after it', () => {
+  it('cannot tell which act was the choice when a press had no click after it', () => {
     expect(warn(true, [[press(0), ordinary(1), press(5)]])).toEqual([
-      'evidence: The tool saw 1 click while the consent choice was being made (1 ordinary, 0 made by a script, 1 press of the pointer with no click after it) and cannot tell for certain which click, if any, was the choice. Hits sent around the time of the choice may be in the wrong phase, in either direction.',
+      'evidence: The tool saw 2 presses or clicks while the consent choice was being made (1 ordinary click, 1 press of the pointer with no click after it, 0 clicks made by a script) and cannot tell for certain which, if any, was the choice. Hits sent around the time of the choice may be in the wrong phase, in either direction.',
     ])
+  })
+
+  it('says nothing when the one act of the wait was a press with no click', () => {
+    expect(warn(true, [[press(5)]])).toEqual([])
   })
 
   it('says nothing when exactly one ordinary click was seen', () => {

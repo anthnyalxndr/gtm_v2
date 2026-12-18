@@ -105,7 +105,9 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
         if (consentDriver && driverPath) {
           // The monitor is set up as the page opens, while gtm-preview already navigates. Only
           // the choice needs it, so it is checked here, before the driver clicks anything.
-          const answer = await evidence.monitorLive(page)
+          // Asked twice, as after a wait, so one long task of the page does not end the run.
+          let answer = await evidence.monitorLive(page)
+          if (answer !== 'live') answer = await evidence.monitorLive(page)
           if (answer !== 'live') {
             monitorMissing = true
             monitorTimedOut = answer === 'timed-out'

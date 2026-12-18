@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { LIVE_TIMEOUT_WARNING, MONITOR_LOST_WARNING, QUESTION_TIMEOUT_WARNING } from '../src/phases'
+import { BUSY_FRAME_WARNING, BUSY_WARNING, MONITOR_LOST_WARNING } from '../src/phases'
 import {
   startMonitor,
   startSessionEvidence,
@@ -205,12 +205,70 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     const { phases, warnings } = await evidence.finish()
     expect(warnings).toEqual([
       expect.stringMatching(
-        /1 click .*\(1 ordinary, 0 made by a script, 1 press of the pointer with no click after it\) and cannot tell for certain/,
+        /2 presses or clicks .*\(1 ordinary click, 1 press of the pointer with no click after it, 0 clicks made by a script\) and cannot tell for certain/,
       ),
     ])
     // The boundary is the press, the last thing the visitor did.
     expect(phases[0]!.until).toBeGreaterThan(between + 250)
     expect(phases[0]!.until).toBeLessThanOrEqual(pressed)
+  })
+
+  it('takes a banner that acts on pointerdown alone for the choice, with no warning', async () => {
+    await setBody('<button id="allow">Allow</button><script></script>')
+    await page.evaluate(() => {
+      const allow = document.getElementById('allow')!
+      allow.addEventListener('pointerdown', () => allow.remove())
+    })
+    await evidence.capture('before-consent', page)
+    let pressed = 0
+    await evidence.watchChoice(async () => {
+      const before = Date.now()
+      await page.click('#allow')
+      await tick()
+      pressed = before
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    const { phases, warnings } = await evidence.finish()
+    expect(warnings).toEqual([])
+    expect(phases[0]!.until).toBeGreaterThanOrEqual(pressed)
+  })
+
+  it('does not let a key press after a pointerdown choice pass for its click', async () => {
+    // The banner takes the choice on the press and removes its button. A later Enter on another
+    // button makes a trusted click with no press before it, which must not count as that press's
+    // click: the wait holds two acts, so the report warns.
+    await setBody('<button id="allow">Allow</button><button id="other">Other</button>')
+    await page.evaluate(() => {
+      const allow = document.getElementById('allow')!
+      allow.addEventListener('pointerdown', () => allow.remove())
+    })
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click('#allow')
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      await page.press('#other', 'Enter')
+      await tick()
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([
+      expect.stringMatching(
+        /saw 2 presses or clicks .*\(1 ordinary click, 1 press of the pointer with no click after it, 0 clicks made by a script\)/,
+      ),
+    ])
+  })
+
+  it('does not count a press of another mouse button as a choice', async () => {
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click('#cta', { button: 'right' })
+      await page.click('#cta', { button: 'middle' })
+      await page.click('#cta')
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect((await evidence.finish()).warnings).toEqual([])
   })
 
   it('does not take a click the page makes itself after the choice for the choice', async () => {
@@ -293,7 +351,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect((await evidence.finish()).warnings).toEqual([
       // The press on the button is seen, so the report counts it and the boundary is there.
       expect.stringMatching(
-        /1 click .*\(0 ordinary, 1 made by a script, 1 press of the pointer with no click after it\).*wrong phase/,
+        /2 presses or clicks .*\(0 ordinary clicks, 1 press of the pointer with no click after it, 1 click made by a script\).*wrong phase/,
       ),
     ])
   })
@@ -603,7 +661,9 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect(Date.now() - started).toBeLessThan(10_000)
     own.consentDriverDone()
     await own.capture('after-consent', p)
-    expect((await own.finish()).warnings).toEqual([MONITOR_LOST_WARNING, QUESTION_TIMEOUT_WARNING])
+    // Only the time-out stands against the monitor, so the report says the page was busy, not
+    // that it interfered.
+    expect((await own.finish()).warnings).toEqual([BUSY_FRAME_WARNING])
   }, 30_000)
 
   it('counts the monitor as lost when the browser never says after a wait whether it runs', async () => {
@@ -629,7 +689,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect(Date.now() - started).toBeLessThan(15_000)
     own.consentDriverDone()
     await own.capture('after-consent', p)
-    expect((await own.finish()).warnings).toEqual([MONITOR_LOST_WARNING, LIVE_TIMEOUT_WARNING])
+    expect((await own.finish()).warnings).toEqual([BUSY_WARNING])
   }, 30_000)
 
   it('treats a friendly iframe that later loads a real URL like any other frame', async () => {

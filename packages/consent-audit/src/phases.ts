@@ -12,10 +12,12 @@ export interface Click {
   /** `isTrusted`: true for a click Playwright or a person made, false for a script's. */
   trusted: boolean
   /**
-   * `pointerdown` for a trusted press of the pointer, reported because a banner can take the
-   * choice on the press and remove its button, so that no click follows. Absent for a click.
+   * `pointerdown` for a trusted press of the primary button, reported because a banner can take
+   * the choice on the press and remove its button, so that no click follows. `key` for a trusted
+   * click that no press made (its `detail` is 0), as Enter or Space on a button makes. Absent for
+   * any other click.
    */
-  kind?: 'pointerdown'
+  kind?: 'pointerdown' | 'key'
 }
 
 /** The consent choice as the clicks seen during the driver's waits place it. */
@@ -24,7 +26,7 @@ export interface Choice {
   at: number | undefined
   ordinary: number
   scripted: number
-  /** Trusted presses with no trusted click after them: in each wait, presses less clicks. */
+  /** Trusted presses that no trusted pointer click followed in the same wait. */
   unclicked: number
 }
 
@@ -32,21 +34,36 @@ export interface Choice {
  * Where the clicks seen during each `waitForConsentUpdate` put the choice. Within one wait the
  * last trusted click or press is the choice, and a scripted click counts only when no trusted one
  * was seen: a page script's `element.click()` that follows the choice must not move the boundary
- * past hits the visitor consented to. A press normally comes just before its click, so it moves
- * the boundary only when no click followed it. A later wait that saw a click replaces an earlier
- * one.
+ * past hits the visitor consented to. A later wait that saw a click replaces an earlier one.
+ *
+ * Presses are matched to clicks in the order they came. A trusted pointer click is the click of
+ * the press still open before it; a press that no such click followed is a choice of its own (a
+ * banner that acts on the press and removes its button), and so is a key click, which no press
+ * made. A press and its click are one act, timed at the click.
  */
 export function choiceOf(waits: readonly (readonly Click[])[]): Choice {
   const choice: Choice = { at: undefined, ordinary: 0, scripted: 0, unclicked: 0 }
   for (const seen of waits) {
-    const clicks = seen.filter((c) => c.kind !== 'pointerdown')
-    const presses = seen.filter((c) => c.kind === 'pointerdown' && c.trusted)
-    const trusted = clicks.filter((click) => click.trusted)
-    choice.ordinary += trusted.length
-    choice.scripted += clicks.length - trusted.length
-    choice.unclicked += Math.max(0, presses.length - trusted.length)
-    const acts = seen.filter((c) => c.trusted)
-    choice.at = (acts.at(-1) ?? clicks.at(-1))?.at ?? choice.at
+    let open = 0
+    let lastAct: number | undefined
+    let lastScripted: number | undefined
+    for (const event of seen) {
+      if (!event.trusted) {
+        if (event.kind !== 'pointerdown') {
+          choice.scripted++
+          lastScripted = event.at
+        }
+        continue
+      }
+      lastAct = event.at
+      if (event.kind === 'pointerdown') open++
+      else {
+        choice.ordinary++
+        if (event.kind !== 'key' && open > 0) open--
+      }
+    }
+    choice.unclicked += open
+    choice.at = lastAct ?? lastScripted ?? choice.at
   }
   return choice
 }
@@ -87,8 +104,8 @@ export const NO_CLICK_WARNING =
   'evidence: The tool saw no click while the consent choice was being made, so it does not know when the choice was made. It counted every hit sent before the consent step finished as before consent, which may include hits sent after the choice.'
 
 /**
- * The warnings a reader of the phases needs. None unless a consent driver ran, and none when
- * exactly one click was seen and it was an ordinary (trusted) one.
+ * The warnings a reader of the phases needs. None unless a consent driver ran, and none when the
+ * waits held exactly one trusted act: an ordinary click, or a press that no click followed.
  */
 export function choiceWarnings(opts: {
   /** The consent driver returned. */
@@ -101,31 +118,52 @@ export function choiceWarnings(opts: {
   if (driverDone && choice.at === undefined) return [NO_CLICK_WARNING]
   if (!afterConsent) return []
   const { ordinary, scripted, unclicked } = choice
-  const total = ordinary + scripted
-  if (total === 1 && ordinary === 1 && unclicked === 0) return []
-  const presses =
-    unclicked === 0
-      ? ''
-      : `, ${unclicked} press${unclicked === 1 ? '' : 'es'} of the pointer with no click after ${unclicked === 1 ? 'it' : 'them'}`
+  const after =
+    'Hits sent around the time of the choice may be in the wrong phase, in either direction.'
+  if (unclicked === 0) {
+    const total = ordinary + scripted
+    if (total === 1 && ordinary === 1) return []
+    return [
+      `evidence: The tool saw ${total} click${total === 1 ? '' : 's'} while the consent choice was being made (${ordinary} ordinary, ${scripted} made by a script) and cannot tell for certain which click, if any, was the choice. ${after}`,
+    ]
+  }
+  const acts = ordinary + unclicked + scripted
+  if (acts === 1) return []
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+  const parts = [
+    plural(ordinary, 'ordinary click', 'ordinary clicks'),
+    plural(
+      unclicked,
+      'press of the pointer with no click after it',
+      'presses of the pointer with no click after them',
+    ),
+    plural(scripted, 'click made by a script', 'clicks made by a script'),
+  ]
   return [
-    `evidence: The tool saw ${total} click${total === 1 ? '' : 's'} while the consent choice was being made (${ordinary} ordinary, ${scripted} made by a script${presses}) and cannot tell for certain which click, if any, was the choice. Hits sent around the time of the choice may be in the wrong phase, in either direction.`,
+    `evidence: The tool saw ${plural(acts, 'press or click', 'presses or clicks')} while the consent choice was being made (${parts.join(', ')}) and cannot tell for certain which, if any, was the choice. ${after}`,
   ]
 }
 
-/**
- * Why a rewritten friendly iframe was counted as a loss without an answer: the browser did not
- * say in time whether the page had put a listener ahead of the tool's there.
- */
-/** How long a CDP question about a frame's listeners may take before it is counted as a yes. */
+/** How long one CDP question about the click monitor may take before it counts as unanswered. */
 export const CDP_QUESTION_MS = 3000
 
-export const QUESTION_TIMEOUT_WARNING = `evidence: In a frame the page had rewritten, the browser did not say within ${CDP_QUESTION_MS / 1000} seconds whether the page had put a listener of its own ahead of the tool's. The tool counted that frame as one where clicks may have gone unseen, which is why the warning above appears.`
+/**
+ * Why the check before the consent driver counted the click monitor as not in place: it got no
+ * answer, twice. It follows the run-ended line.
+ */
+export const LIVE_TIMEOUT_WARNING = `evidence: The browser did not say within ${CDP_QUESTION_MS / 1000} seconds, asked twice, whether the tool's click monitor was running in the page. The tool counted it as not running, which is why the warning above appears.`
 
 /**
- * Why the click monitor was counted as not running: the browser did not answer in time. It follows
- * the run-ended line before the consent driver, or the lost-monitor warning after a wait.
+ * After a wait, the check of the click monitor got no answer. The page did nothing the tool saw
+ * against the monitor, so this is said in place of the lost-monitor warning, not as an addition.
  */
-export const LIVE_TIMEOUT_WARNING = `evidence: The browser did not say within ${CDP_QUESTION_MS / 1000} seconds whether the tool's click monitor was running in the page. The tool counted it as not running, which is why the warning above appears.`
+export const BUSY_WARNING = `evidence: The page kept the browser too busy to answer for more than ${CDP_QUESTION_MS / 1000} seconds after the choice, so the tool could not confirm its click monitor was still running. A click may have gone unseen. Check the video for when the choice was made.`
+
+/**
+ * A friendly iframe was rewritten and the question whether the page put a listener ahead of the
+ * monitor there got no answer.
+ */
+export const BUSY_FRAME_WARNING = `evidence: The page kept the browser too busy to answer for more than ${CDP_QUESTION_MS / 1000} seconds in a frame it had rewritten, so the tool could not confirm that no listener of the page ran ahead of its click monitor there. A click may have gone unseen. Check the video for when the choice was made.`
 
 /** One warning per recording the bundle had to leave out. */
 export function omittedWarnings(omitted: readonly OmittedVideo[]): string[] {
