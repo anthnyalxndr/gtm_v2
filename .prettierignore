@@ -1,0 +1,2 @@
+# Golden statements are compared byte for byte by render.test.ts; prettier would realign their tables.
+packages/consent-audit/src/summarize/fixtures/*.md

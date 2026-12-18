@@ -10,13 +10,22 @@ export interface RunCommand {
   headed: boolean
 }
 
-export type Command = RunCommand | { kind: 'help' }
+export interface SummarizeCommand {
+  kind: 'summarize'
+  /** One or more consent-audit run reports. */
+  reports: string[]
+  /** Where to write the statement; standard output when absent. */
+  out?: string
+}
+
+export type Command = RunCommand | SummarizeCommand | { kind: 'help' }
 
 export class UsageError extends Error {}
 
 export const usage = `Usage: consent-audit run <scenario.json> --path none|accept|decline|gpc [--driver <path>] --evidence <dir> [--out <report.json>] [--headed]
+       consent-audit summarize <report.json> [<report.json> ...] [--out <statement.md>]
 
-Drives one gtm-preview session down a consent path and writes a report and an evidence bundle.
+run drives one gtm-preview session down a consent path and writes a report and an evidence bundle.
 
   --path <path>       none: no choice. accept or decline: click the banner with --driver.
                       gpc: send Global Privacy Control and click nothing.
@@ -28,7 +37,14 @@ Drives one gtm-preview session down a consent path and writes a report and an ev
 Authorization codes come only from the environment variables the scenario names in authCodeEnv.
 
 Exit codes: 0 the run finished and the report is written; 1 the run ended early and the report,
-written anyway, says where in "failed"; 2 no report was written.`
+written anyway, says where in "failed"; 2 no report was written.
+
+summarize renders run reports, at most one per consent path, as one markdown statement. It
+opens no browser.
+
+  --out <path>        Statement path (default: standard output)
+
+Exit codes: 0 the statement is written; 2 it was not, because an argument or a report was refused.`
 
 const VALUE_FLAGS = new Set(['--path', '--driver', '--evidence', '--out'])
 
@@ -37,6 +53,7 @@ export function parseArgs(argv: readonly string[]): Command {
   if (command === undefined || command === '--help' || command === '-h' || command === 'help') {
     return { kind: 'help' }
   }
+  if (command === 'summarize') return parseSummarize(rest)
   if (command !== 'run') throw new UsageError(`unknown command ${JSON.stringify(command)}`)
   const values = new Map<string, string>()
   const positional: string[] = []
@@ -83,4 +100,24 @@ export function parseArgs(argv: readonly string[]): Command {
     ...(values.has('--out') ? { out: values.get('--out')! } : {}),
     headed,
   }
+}
+
+function parseSummarize(rest: readonly string[]): SummarizeCommand {
+  const reports: string[] = []
+  let out: string | undefined
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!
+    if (arg === '--out') {
+      const value = rest[++i]
+      if (value === undefined || value.startsWith('--')) throw new UsageError('--out needs a value')
+      if (out !== undefined) throw new UsageError('--out was given twice')
+      out = value
+    } else if (arg.startsWith('--')) {
+      throw new UsageError(`unknown option ${arg} for summarize`)
+    } else {
+      reports.push(arg)
+    }
+  }
+  if (reports.length === 0) throw new UsageError('summarize needs at least one report file')
+  return { kind: 'summarize', reports, ...(out !== undefined ? { out } : {}) }
 }
