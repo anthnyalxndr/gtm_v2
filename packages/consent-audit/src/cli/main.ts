@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { loadScenario, runnableFromEnv, ScenarioError } from '@anthnyalxndr/gtm-preview/lib'
 import { AuditUsageError, runAudit } from '../run'
-import { evidenceDirOf, loadReports, SummarizeError } from '../summarize/load'
+import { checkStatementPath, evidenceDirOf, loadReports } from '../summarize/load'
 import { renderStatement } from '../summarize/render'
 import type { ConsentAuditReport, Phase } from '../types'
 import { parseArgs, usage, UsageError, type RunCommand, type SummarizeCommand } from './parse-args'
@@ -98,9 +98,7 @@ async function run(command: RunCommand, io: Io): Promise<number> {
 async function summarize(command: SummarizeCommand, io: Io): Promise<number> {
   const out = command.out === undefined ? undefined : resolve(io.cwd, command.out)
   const loaded = await loadReports(command.reports, io.cwd)
-  if (out && loaded.some((item) => item.path === out)) {
-    throw new SummarizeError(`--out would overwrite the report ${command.out}`)
-  }
+  if (out) checkStatementPath(out, loaded)
   const base = out ? dirname(out) : io.cwd
   const shown = (path: string) => relative(base, path).split(sep).join('/') || '.'
   const statement = renderStatement(

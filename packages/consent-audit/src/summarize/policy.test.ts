@@ -3,8 +3,10 @@ import type { AuditHit, CookieEvidence } from '../types'
 import {
   acceptReport,
   declineReport,
+  failedAcceptReport,
   failedDeclineReport,
   gpcReport,
+  noEvidenceReport,
   noneReport,
 } from './fixtures/reports'
 import {
@@ -40,17 +42,20 @@ const cookie = (name: string, party: 'first' | 'third' = 'first'): CookieEvidenc
 describe('ruleFor', () => {
   it('restricts before consent on every path', () => {
     for (const path of ['none', 'accept', 'decline', 'gpc'] as const) {
-      expect(ruleFor(path, 'before-consent')).toBe('restricted')
+      expect(ruleFor(path, 'before-consent', true)).toBe('restricted')
     }
   })
 
-  it('opens the rest of the visit only after an accept', () => {
-    expect(ruleFor('accept', 'after-consent')).toBe('open')
-    expect(ruleFor('accept', 'end')).toBe('open')
-    expect(ruleFor('accept', null)).toBe('open')
+  it('opens the rest of the visit only after an accept whose after-the-choice phase was captured', () => {
+    expect(ruleFor('accept', 'after-consent', true)).toBe('open')
+    expect(ruleFor('accept', 'end', true)).toBe('open')
+    expect(ruleFor('accept', null, true)).toBe('open')
+    for (const phase of ['after-consent', 'end', null] as const) {
+      expect(ruleFor('accept', phase, false)).toBe('restricted')
+    }
     for (const path of ['none', 'decline', 'gpc'] as const) {
       for (const phase of ['after-consent', 'end', null] as const) {
-        expect(ruleFor(path, phase)).toBe('restricted')
+        expect(ruleFor(path, phase, true)).toBe('restricted')
       }
     }
   })
@@ -151,6 +156,61 @@ describe('judgeReport', () => {
     expect(judgeReport(report)).toMatchObject({
       result: 'fail',
       problems: ['1 Meta Pixel hit after the run ended early'],
+    })
+  })
+})
+
+describe('judgeReport without the evidence to judge by', () => {
+  it('does not pass a decline run whose cookie snapshots are missing, and says which phases', () => {
+    const report = declineReport()
+    report.evidence.cookies = {}
+    expect(judgeReport(report)).toMatchObject({
+      result: 'incomplete',
+      beforeConsent: { trackingCookies: null },
+      problems: [],
+      unchecked: ['before-consent', 'after-consent', 'end'],
+    })
+  })
+
+  it('does not pass a report with no evidence bundle', () => {
+    expect(judgeReport(noEvidenceReport())).toMatchObject({
+      result: 'incomplete',
+      unchecked: ['before-consent', 'end'],
+    })
+  })
+
+  it('does not ask for a snapshot of a phase the run never captured, or of an open phase', () => {
+    expect(judgeReport(gpcReport()).unchecked).toEqual([])
+    const accept = acceptReport()
+    delete accept.evidence.cookies.end
+    expect(judgeReport(accept)).toMatchObject({ result: 'pass', unchecked: [] })
+  })
+})
+
+describe('judgeReport on an accept run that ended before the choice took effect', () => {
+  it('judges hits after the failure as restricted and names the Meta hit', () => {
+    const report = failedAcceptReport()
+    expect(judgeReport(report)).toMatchObject({
+      result: 'fail',
+      problems: ['1 Meta Pixel hit after the run ended early'],
+    })
+  })
+})
+
+describe('tracker cookie names', () => {
+  it.each([
+    '_gac_UA-1234-1',
+    '_dc_gtm_UA-1234-1',
+    'FPID',
+    'FPLC',
+    '_uetmsclkid',
+    '_tt_enable_cookie',
+  ])('fails a decline run that sets only %s before consent', (name) => {
+    const report = declineReport()
+    report.evidence.cookies['before-consent']!.cookies = [cookie(name)]
+    expect(judgeReport(report)).toMatchObject({
+      result: 'fail',
+      problems: [`tracking cookie ${name} before consent`],
     })
   })
 })

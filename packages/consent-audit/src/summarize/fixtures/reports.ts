@@ -433,7 +433,45 @@ export function failedDeclineReport(): ConsentAuditReport {
       `The run ended early: ${error}. The evidence covers only the phases captured before that.`,
     ],
     session: session(
-      [event(500, 1, 'gtm.js', DENIED, [ga4Config('execute'), metaPixel('blocked')])],
+      [
+        event(500, 1, 'gtm.js', DENIED, [ga4Config('execute'), metaPixel('blocked')]),
+        event(5_900, 2, 'scroll', DENIED, [ga4Config('execute')]),
+      ],
+      hits,
+      { failedHook: 'afterLoad', errors: [error] },
+    ),
+  })
+}
+
+/**
+ * Accepted, but no consent update arrived in time: only before-consent was captured, and a Meta
+ * pixel and a Google Analytics hit left after the failure, while Tag Manager still saw consent
+ * denied.
+ */
+export function failedAcceptReport(): ConsentAuditReport {
+  const phases = [{ phase: 'before-consent' as const, until: T + 4_000 }]
+  const hits = [hit(1_200, 'ga4', 'G100'), hit(6_000, 'meta'), hit(6_100, 'ga4', 'G100')]
+  const error = 'waitForConsentUpdate: no consent update within 10000 ms of the click'
+  return report('accept', {
+    start: 20_000,
+    phases,
+    failed: 'afterLoad',
+    hits: labelled(hits, phases),
+    evidence: {
+      dir: 'accept',
+      manifest: manifest('fail-accept'),
+      files: [...files('accept', ['before-consent'])],
+      omitted: [],
+      cookies: { 'before-consent': snapshot(4_000, []) },
+    },
+    warnings: [
+      `The run ended early: ${error}. The evidence covers only the phases captured before that.`,
+    ],
+    session: session(
+      [
+        event(500, 1, 'gtm.js', DENIED, [ga4Config('execute'), metaPixel('blocked')]),
+        event(5_900, 2, 'scroll', DENIED, [metaPixel('execute', 'execute_succeeded')]),
+      ],
       hits,
       { failedHook: 'afterLoad', errors: [error] },
     ),

@@ -3,8 +3,9 @@
  * consent-audit run report, a bare gtm-preview SessionReport, two runs of one consent path, or
  * runs of different sites, containers or environments.
  */
+import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { SessionReportSchema } from '@anthnyalxndr/gtm-preview/lib'
 import { ConsentAuditReportSchema, ConsentPathSchema, type ConsentAuditReport } from '../types'
 
@@ -92,4 +93,45 @@ export async function loadReports(files: readonly string[], cwd: string): Promis
 /** The bundle directory, resolved against the directory the report is in. */
 export function evidenceDirOf(item: LoadedReport): string {
   return resolve(dirname(item.path), item.report.evidence.dir)
+}
+
+/**
+ * The path as the disk names it: symbolic links followed, and on a case-insensitive disk the case
+ * the disk stores, so `A.json` and `a.json` compare equal there. The part of the path that does
+ * not exist yet is kept as given.
+ */
+export function canonicalPath(path: string): string {
+  const missing: string[] = []
+  let at = resolve(path)
+  for (;;) {
+    try {
+      return join(realpathSync.native(at), ...missing)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err
+      const parent = dirname(at)
+      if (parent === at) return resolve(path)
+      missing.unshift(basename(at))
+      at = parent
+    }
+  }
+}
+
+/**
+ * Refuses a statement path that is one of the reports or lies inside a report's evidence
+ * directory, where it would overwrite a report or add a file the manifest does not list.
+ */
+export function checkStatementPath(out: string, loaded: readonly LoadedReport[]): void {
+  const target = canonicalPath(out)
+  for (const item of loaded) {
+    if (target === canonicalPath(item.path)) {
+      throw new SummarizeError(`--out would overwrite the report ${item.file}`)
+    }
+    const inside = relative(canonicalPath(evidenceDirOf(item)), target)
+    if (!inside.startsWith('..') && !isAbsolute(inside)) {
+      throw new SummarizeError(
+        `--out is inside the evidence folder of ${item.file}. Write the statement outside the bundle, which its manifest describes as it was when the run ended.`,
+      )
+    }
+  }
 }

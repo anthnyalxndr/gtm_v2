@@ -65,7 +65,9 @@ the statement is written and 2 when an argument or a report was refused.
   gtm-preview `SessionReport` is refused with a message that says to run the scenario through
   `consent-audit run`. Two reports on one consent path are refused with a message naming both
   files, and so are reports of different site origins, containers or environments, since the
-  header names one of each. `--out` may not name one of the reports.
+  header names one of each. `--out` may not name one of the reports or lie inside a report's
+  evidence folder. Both are compared as the disk names them (`canonicalPath`: links followed, and
+  the stored case on a case-insensitive disk, so `A.json` is caught as `a.json`).
 - `evidence.dir` is resolved against the directory of the report it came from. The statement names
   that folder, and each report, relative to the statement's own folder, or to the working
   directory when the statement is printed, so the statement, reports and bundles move together.
@@ -92,6 +94,8 @@ the statement is written and 2 when an argument or a report was refused.
   matching uses the constants in `src/phases.ts`, so reword a warning there and the test in
   `warnings.test.ts` will say whether it is still placed. The verdict line says "qualified by N
   warnings below" whenever the run has a warning.
+- Tag Manager events after a run ended early get their own block, with their consent states,
+  whenever there are any, even with no hits there.
 - GTM events are placed in phases by their own `at`, which the page's clock took. Hits are timed
   by Node's clock; on one machine the two agree to within milliseconds.
 
@@ -106,14 +110,19 @@ the statement is written and 2 when an argument or a report was refused.
   the table must send nothing.
 - A cookieless ping is a hit from a cookieless vendor whose gcs is exactly `G100`.
 - A tracking cookie is any third-party cookie, or a first-party cookie whose name matches the
-  short list of tracker names (`_ga`, `_gcl_*`, `_fbp`, `_uetvid`, `hubspotutk` and so on).
-- `ruleFor(path, phase)`: before consent is restricted on every path. After an accept, the rest of
-  the visit is open. After a decline, with Global Privacy Control, or with no choice, the whole
+  short list of tracker names (`_ga`, `_gac_*`, `_dc_gtm_*`, `FPID`, `_gcl_*`, `_fbp`, `_uetvid`,
+  `_tt_enable_cookie`, `hubspotutk` and so on).
+- `ruleFor(path, phase, afterChoiceCaptured)`: before consent is restricted on every path. After
+  an accept, the rest of the visit is open, but only when the run captured the after-the-choice
+  phase. An accept run that ended before it (no consent update in time) does not show the
+  acceptance took effect, so its later hits are judged as restricted and named. After a decline, with Global Privacy Control, or with no choice, the whole
   visit stays restricted. Hits after a run ended early follow the end-of-visit rule. A restricted
   phase allows only cookieless pings and no tracking cookies; an open phase allows anything.
-- `judgeReport` gives pass, does not pass, or incomplete (the run ended early and nothing it
-  captured breaks the policy), the before-consent counts the verdict line calls out, and each
-  problem in plain words. `describePolicy` writes the policy into the statement.
+- `judgeReport` gives pass, does not pass, or incomplete, the before-consent counts the verdict
+  line calls out, each problem in plain words, and `unchecked`, the restricted phases the run
+  captured without a cookie snapshot. Incomplete means nothing captured breaks the policy, but the
+  run ended early or a restricted phase's cookies were never looked at. A missing snapshot never
+  counts as "no tracking cookies"; the verdict line says no snapshot was taken. `describePolicy` writes the policy into the statement.
 
 Change the policy only there, and change `policy.test.ts` with it.
 

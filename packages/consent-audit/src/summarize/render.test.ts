@@ -4,6 +4,7 @@ import {
   acceptReport,
   containerFailedReport,
   declineReport,
+  failedAcceptReport,
   failedDeclineReport,
   gpcReport,
   noEvidenceReport,
@@ -116,6 +117,46 @@ describe('renderStatement', () => {
     const late = block(markdown, 'Consent declined', 'After the run ended early')
     expect(late[1]).toBe('Hits attempted: 1 (1 Google Analytics 4).')
     expect(late[2]).toMatch(/^> Warning: The run ended early: /)
+  })
+
+  it('says on the verdict line which phases had no cookie snapshot, and does not pass them', () => {
+    const report = declineReport()
+    report.evidence.cookies = {}
+    expect(renderStatement([section(report)])).toContain(
+      '**Verdict: Incomplete.** Before consent the site attempted 1 hit, of which 1 was a cookieless ping. No cookie snapshot was taken before consent, so its cookies were not checked. Not checked: no cookie snapshot was taken after the choice or at the end of the visit.',
+    )
+  })
+
+  it('marks a Meta hit after a failed accept as not allowed and names it on the verdict line', () => {
+    const markdown = renderStatement([section(failedAcceptReport())])
+    expect(markdown).toContain(
+      'Not allowed by the policy: 1 Meta Pixel hit after the run ended early.',
+    )
+    expect(block(markdown, 'Consent accepted', 'After the run ended early')).toContain(
+      '| Meta Pixel | `www.facebook.com/tr` | stopped by the tool, not sent | not sent | not allowed |',
+    )
+  })
+
+  it('prints the consent state Google Tag Manager saw after a run ended early', () => {
+    const late = block(
+      renderStatement([section(failedDeclineReport())]),
+      'Consent declined',
+      'After the run ended early',
+    )
+    expect(late).toContain('Consent state Google Tag Manager saw:')
+    expect(late).toContain(
+      '| ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `scroll`) |',
+    )
+  })
+
+  it('says what gtm-preview recorded in a mismatch, not that a hit left the browser', () => {
+    const markdown = renderStatement([section(acceptReport())])
+    expect(markdown).toContain(
+      '- End of the visit, at the Google Tag Manager event `page_view` on https://shop.example.com/: the tag `Meta Pixel - PageView` ran, but the tool recorded no hit attempted for that event.',
+    )
+    expect(markdown).not.toContain('left the browser')
+    // Container ids such as GTM-FIXTURE are names, not the abbreviation.
+    expect(markdown).not.toMatch(/\bGTM\b(?!-)/)
   })
 
   it('renders a run with no session, saying what is not available', () => {

@@ -17,7 +17,8 @@ import {
   isTrackingCookie,
   judgeHit,
   judgeReport,
-  ruleFor,
+  COOKIE_WHERE,
+  ruleIn,
   vendorLabel,
   type Verdict,
 } from './policy'
@@ -72,8 +73,8 @@ const STAGE: Record<FailedStage, string> = {
 
 const HIT_POLICY: Record<SessionReport['hitPolicy'], string> = {
   dry: 'stopped inside the browser, so none reached a vendor',
-  debug: 'allowed out, with Google Analytics hits marked as test hits',
-  live: 'allowed out unchanged',
+  debug: 'sent to the vendor, with Google Analytics hits marked as test hits',
+  live: 'sent to the vendor unchanged',
 }
 
 const DECISION: Record<string, string> = {
@@ -174,7 +175,9 @@ function renderSection({ report, source, evidenceDir }: Section): string[] {
     ...(report.session ? [`- Vendor hits: ${HIT_POLICY[report.session.hitPolicy]}`] : []),
   )
   for (const phase of PHASES) lines.push('', ...renderPhase(report, phase))
-  if (report.hits.some((h) => h.phase === null)) lines.push('', ...renderPhase(report, null))
+  if (report.hits.some((h) => h.phase === null) || eventsIn(report, null).length > 0) {
+    lines.push('', ...renderPhase(report, null))
+  }
   lines.push('', ...renderGtm(report), '', ...renderEvidence(report, evidenceDir))
   return lines
 }
@@ -190,16 +193,24 @@ function verdictLine(verdict: Verdict, warnings: number): string {
     const hits =
       b.hits === 0
         ? 'attempted no hits'
-        : `attempted ${plural(b.hits, 'hit')}${b.cookieless > 0 ? `, of which ${b.cookieless} ${b.cookieless === 1 ? 'was a cookieless ping' : 'were cookieless pings'},` : ''}`
-    const cookies =
-      b.trackingCookies.length === 0
-        ? 'set no tracking cookies'
-        : `set ${plural(b.trackingCookies.length, 'tracking cookie')} (${b.trackingCookies.join(', ')})`
-    before = `Before consent the site ${hits} and ${cookies}.`
+        : `attempted ${plural(b.hits, 'hit')}${b.cookieless > 0 ? `, of which ${b.cookieless} ${b.cookieless === 1 ? 'was a cookieless ping' : 'were cookieless pings'}` : ''}`
+    // A comma closes the "of which" clause before the "and" that follows it.
+    const and = b.cookieless > 0 ? ', and' : ' and'
+    before =
+      b.trackingCookies === null
+        ? `Before consent the site ${hits}. No cookie snapshot was taken before consent, so its cookies were not checked.`
+        : b.trackingCookies.length === 0
+          ? `Before consent the site ${hits}${and} set no tracking cookies.`
+          : `Before consent the site ${hits}${and} set ${plural(b.trackingCookies.length, 'tracking cookie')} (${b.trackingCookies.join(', ')}).`
   }
   const problems =
     verdict.problems.length > 0 ? ` Not allowed by the policy: ${verdict.problems.join('; ')}.` : ''
-  return `**Verdict: ${word}${qualified}.** ${before}${problems}`
+  const later = verdict.unchecked.filter((p) => p !== 'before-consent')
+  const unchecked =
+    later.length > 0
+      ? ` Not checked: no cookie snapshot was taken ${later.map((p) => COOKIE_WHERE[p]).join(' or ')}.`
+      : ''
+  return `**Verdict: ${word}${qualified}.** ${before}${problems}${unchecked}`
 }
 
 function renderPhase(report: ConsentAuditReport, phase: Phase | null): string[] {
@@ -226,11 +237,11 @@ function renderPhase(report: ConsentAuditReport, phase: Phase | null): string[] 
   if (phase === null) {
     lines.push(
       '',
-      'These hits left after the last phase the run captured, so no screenshot or cookie snapshot covers them.',
+      'Everything in this part happened after the last phase the run captured, so no screenshot or cookie snapshot covers it.',
     )
   }
   if (hits.length > 0) {
-    const rule = ruleFor(report.consent.path, phase)
+    const rule = ruleIn(report, phase)
     const policy = {
       allowed: 'allowed',
       cookieless: 'cookieless ping, allowed',
@@ -250,7 +261,7 @@ function renderPhase(report: ConsentAuditReport, phase: Phase | null): string[] 
       ),
     )
   }
-  if (phase === null) return lines
+  if (phase === null) return [...lines, '', ...renderConsentState(report, null)]
   lines.push('', ...renderCookies(report, phase), '', ...renderConsentState(report, phase))
   return lines
 }
@@ -296,7 +307,7 @@ function consentState(consent: Record<string, boolean>): string {
   return keys.map((k) => `${k} ${consent[k] ? 'granted' : 'denied'}`).join(', ')
 }
 
-function renderConsentState(report: ConsentAuditReport, phase: Phase): string[] {
+function renderConsentState(report: ConsentAuditReport, phase: Phase | null): string[] {
   if (!report.session) {
     return [
       'Consent state Google Tag Manager saw: not available, because the run ended before the tool received its record of the session.',
@@ -317,7 +328,7 @@ function renderConsentState(report: ConsentAuditReport, phase: Phase): string[] 
     'Consent state Google Tag Manager saw:',
     '',
     ...table(
-      ['Consent state', 'GTM events'],
+      ['Consent state', 'Google Tag Manager events'],
       [...states].map(([state, { count, first }]) => [state, `${count} (first: ${code(first)})`]),
     ),
   ]
@@ -334,13 +345,13 @@ function renderGtm(report: ConsentAuditReport): string[] {
   }
   const s = session.summary
   lines.push(
-    `Google Tag Manager recorded ${plural(s.events, 'event')} in container ${session.container.id}. Its tags ran ${plural(s.tagsExecuted, 'time')}, were blocked ${plural(s.tagsBlocked, 'time')} and failed ${plural(s.tagsFailed, 'time')}. The page attempted ${plural(s.hitsAttempted, 'hit')}, of which ${s.hitsSent} left the browser.`,
+    `Google Tag Manager recorded ${plural(s.events, 'event')} in container ${session.container.id}. Its tags ran ${plural(s.tagsExecuted, 'time')}, were blocked ${plural(s.tagsBlocked, 'time')} and failed ${plural(s.tagsFailed, 'time')}. The page attempted ${plural(s.hitsAttempted, 'hit')}, of which ${s.hitsSent} ${s.hitsSent === 1 ? 'was' : 'were'} sent to the vendor.`,
   )
   lines.push('', ...tagTable(report, session), '', ...mismatches(report, session))
   if (session.unattributedHits.length > 0) {
     lines.push(
       '',
-      `${plural(session.unattributedHits.length, 'hit')} left before Google Tag Manager reported any event, so no tag can explain ${session.unattributedHits.length === 1 ? 'it' : 'them'}.`,
+      `${plural(session.unattributedHits.length, 'hit')} ${session.unattributedHits.length === 1 ? 'was' : 'were'} attempted before Google Tag Manager reported any event, so no tag can explain ${session.unattributedHits.length === 1 ? 'it' : 'them'}.`,
     )
   }
   if (session.errors.length > 0) {
@@ -391,12 +402,12 @@ function mismatches(report: ConsentAuditReport, session: SessionReport): string[
   const lines: string[] = []
   for (const event of session.events) {
     const phase = phaseAt(report.phases, event.at)
-    const where = `${phase ? PHASE_TITLE[phase] : 'After the run ended early'}, at the GTM event ${code(event.eventName)} on ${event.pageUrl ?? 'an unknown page'}`
+    const where = `${phase ? PHASE_TITLE[phase] : 'After the run ended early'}, at the Google Tag Manager event ${code(event.eventName)} on ${event.pageUrl ?? 'an unknown page'}`
     for (const m of event.mismatches) {
       lines.push(
         m.kind === 'tag_without_hit'
-          ? `- ${where}: the tag ${code(m.tag)} ran, but no hit left the browser for that event.`
-          : `- ${where}: a ${vendorLabel(m.vendor)} hit to ${code(m.host)} left, but no tag that ran could have sent it.`,
+          ? `- ${where}: the tag ${code(m.tag)} ran, but the tool recorded no hit attempted for that event.`
+          : `- ${where}: a ${vendorLabel(m.vendor)} hit to ${code(m.host)} was attempted, but no tag that ran could have sent it.`,
       )
     }
   }

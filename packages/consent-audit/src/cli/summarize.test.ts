@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -83,6 +84,25 @@ describe('consent-audit summarize', () => {
     const { io, err, put } = await workspace()
     await put('a.json', declineReport())
     expect(await main(['summarize', 'a.json', '--out', 'a.json'], io)).toBe(2)
+    expect(err.join('\n')).toContain('--out would overwrite the report a.json')
+  })
+
+  it("refuses an --out inside a report's evidence folder", async () => {
+    const { io, err, put } = await workspace()
+    await put('runs/decline.report.json', declineReport())
+    expect(
+      await main(['summarize', 'runs/decline.report.json', '--out', 'runs/decline/s.md'], io),
+    ).toBe(2)
+    expect(err.join('\n')).toContain(
+      '--out is inside the evidence folder of runs/decline.report.json',
+    )
+  })
+
+  it('refuses an --out that names a report in another case on a case-insensitive disk', async () => {
+    const { cwd, io, err, put } = await workspace()
+    await put('a.json', declineReport())
+    if (!existsSync(join(cwd, 'A.json'))) return // a case-sensitive disk has two files here
+    expect(await main(['summarize', 'a.json', '--out', 'A.json'], io)).toBe(2)
     expect(err.join('\n')).toContain('--out would overwrite the report a.json')
   })
 

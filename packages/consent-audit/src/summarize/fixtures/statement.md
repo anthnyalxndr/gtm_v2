@@ -18,7 +18,8 @@ The consent state is what Google Tag Manager itself recorded at each of its even
 The statement applies this policy:
 
 - Before the visitor chooses, and for the whole visit after a decline, with Global Privacy Control, or when no choice is made, the site may send only cookieless pings and may set no tracking cookies. A cookieless ping is a hit from Google Analytics 4 or Google Ads whose gcs parameter is G100. Every other tracker must send nothing.
-- After the visitor accepts, any hit and any cookie is allowed.
+- After the visitor accepts, any hit and any cookie is allowed, but only when the run captured the phase after the choice. A run that ended before then does not show that the acceptance took effect, so the rest of its visit is judged as restricted.
+- A restricted phase whose cookies were not captured in a snapshot cannot pass: its verdict is incomplete.
 - A tracking cookie is any third-party cookie, or a first-party cookie that a known tracker sets, such as _ga from Google Analytics or _fbp from Meta.
 
 A warning from the run is printed, in the run's own words, under the hit count of every phase it affects. A verdict that depends on a warning says it is qualified.
@@ -54,7 +55,7 @@ Third-party cookies: none.
 
 Consent state Google Tag Manager saw:
 
-| Consent state | GTM events |
+| Consent state | Google Tag Manager events |
 | --- | --- |
 | ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `gtm.js`) |
 
@@ -82,13 +83,13 @@ Third-party cookies: none.
 
 Consent state Google Tag Manager saw:
 
-| Consent state | GTM events |
+| Consent state | Google Tag Manager events |
 | --- | --- |
 | ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `page_view`) |
 
 ### What Google Tag Manager reported
 
-Google Tag Manager recorded 2 events in container GTM-FIXTURE. Its tags ran 2 times, were blocked 1 time and failed 0 times. The page attempted 2 hits, of which 0 left the browser.
+Google Tag Manager recorded 2 events in container GTM-FIXTURE. Its tags ran 2 times, were blocked 1 time and failed 0 times. The page attempted 2 hits, of which 0 were sent to the vendor.
 
 What Google Tag Manager decided for each tag of GTM-FIXTURE, by phase:
 
@@ -139,7 +140,7 @@ Third-party cookies: none.
 
 Consent state Google Tag Manager saw:
 
-| Consent state | GTM events |
+| Consent state | Google Tag Manager events |
 | --- | --- |
 | ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `gtm.js`) |
 
@@ -173,7 +174,7 @@ Third-party cookies (1):
 
 Consent state Google Tag Manager saw:
 
-| Consent state | GTM events |
+| Consent state | Google Tag Manager events |
 | --- | --- |
 | ad_personalization granted, ad_storage granted, ad_user_data granted, analytics_storage granted | 1 (first: `cookie_consent_update`) |
 
@@ -205,13 +206,13 @@ Third-party cookies (1):
 
 Consent state Google Tag Manager saw:
 
-| Consent state | GTM events |
+| Consent state | Google Tag Manager events |
 | --- | --- |
 | ad_personalization granted, ad_storage granted, ad_user_data granted, analytics_storage granted | 1 (first: `page_view`) |
 
 ### What Google Tag Manager reported
 
-Google Tag Manager recorded 3 events in container GTM-FIXTURE. Its tags ran 3 times, were blocked 1 time and failed 0 times. The page attempted 5 hits, of which 0 left the browser.
+Google Tag Manager recorded 3 events in container GTM-FIXTURE. Its tags ran 3 times, were blocked 1 time and failed 0 times. The page attempted 5 hits, of which 0 were sent to the vendor.
 
 What Google Tag Manager decided for each tag of GTM-FIXTURE, by phase:
 
@@ -222,7 +223,7 @@ What Google Tag Manager decided for each tag of GTM-FIXTURE, by phase:
 
 Mismatches between Google Tag Manager's decisions and the hits:
 
-- End of the visit, at the GTM event `page_view` on https://shop.example.com/: the tag `Meta Pixel - PageView` ran, but no hit left the browser for that event.
+- End of the visit, at the Google Tag Manager event `page_view` on https://shop.example.com/: the tag `Meta Pixel - PageView` ran, but the tool recorded no hit attempted for that event.
 
 ### Evidence
 
@@ -266,7 +267,7 @@ Third-party cookies: none.
 
 Consent state Google Tag Manager saw:
 
-| Consent state | GTM events |
+| Consent state | Google Tag Manager events |
 | --- | --- |
 | ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `gtm.js`) |
 
@@ -291,7 +292,7 @@ Third-party cookies: none.
 
 Consent state Google Tag Manager saw:
 
-| Consent state | GTM events |
+| Consent state | Google Tag Manager events |
 | --- | --- |
 | ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `cookie_consent_update`) |
 
@@ -317,7 +318,7 @@ Consent state Google Tag Manager saw: it recorded no events in this phase.
 
 ### What Google Tag Manager reported
 
-Google Tag Manager recorded 2 events in container GTM-FIXTURE. Its tags ran 1 time, were blocked 2 times and failed 0 times. The page attempted 4 hits, of which 0 left the browser.
+Google Tag Manager recorded 2 events in container GTM-FIXTURE. Its tags ran 1 time, were blocked 2 times and failed 0 times. The page attempted 4 hits, of which 0 were sent to the vendor.
 
 What Google Tag Manager decided for each tag of GTM-FIXTURE, by phase:
 
@@ -369,7 +370,7 @@ Third-party cookies: none.
 
 Consent state Google Tag Manager saw:
 
-| Consent state | GTM events |
+| Consent state | Google Tag Manager events |
 | --- | --- |
 | ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `gtm.js`) |
 
@@ -398,13 +399,13 @@ Third-party cookies: none.
 
 Consent state Google Tag Manager saw:
 
-| Consent state | GTM events |
+| Consent state | Google Tag Manager events |
 | --- | --- |
 | ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `scroll`) |
 
 ### What Google Tag Manager reported
 
-Google Tag Manager recorded 2 events in container GTM-FIXTURE. Its tags ran 2 times, were blocked 1 time and failed 0 times. The page attempted 3 hits, of which 0 left the browser.
+Google Tag Manager recorded 2 events in container GTM-FIXTURE. Its tags ran 2 times, were blocked 1 time and failed 0 times. The page attempted 3 hits, of which 0 were sent to the vendor.
 
 What Google Tag Manager decided for each tag of GTM-FIXTURE, by phase:
 
