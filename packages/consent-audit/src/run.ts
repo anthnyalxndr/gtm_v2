@@ -9,7 +9,7 @@ import {
 import type { Page } from 'playwright'
 import { consentOf, contextOptionsFor, initScriptsFor } from './consent'
 import { consentDriverContext, loadConsentDriver, runConsentDriver } from './driver'
-import { labelHits } from './phases'
+import { LIVE_TIMEOUT_WARNING, labelHits } from './phases'
 import { redactCodes, redactValue, unsafeCodeReason } from './redact'
 import { MONITOR_MISSING, startSessionEvidence, type CapturedEvidence } from './session-evidence'
 import { isoWithOffset } from './time'
@@ -85,6 +85,8 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
   let afterLoadDone = false
   // The click monitor was not running when the consent driver was about to click.
   let monitorMissing = false
+  // The browser did not answer whether it was, so it was counted as not running.
+  let monitorTimedOut = false
   let beforeCloseStarted = false
   let raw: RawSession | undefined
   let captured: CapturedEvidence
@@ -103,8 +105,10 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
         if (consentDriver && driverPath) {
           // The monitor is set up as the page opens, while gtm-preview already navigates. Only
           // the choice needs it, so it is checked here, before the driver clicks anything.
-          if (!(await evidence.monitorLive(page))) {
+          const answer = await evidence.monitorLive(page)
+          if (answer !== 'live') {
             monitorMissing = true
+            monitorTimedOut = answer === 'timed-out'
             throw new Error(MONITOR_MISSING)
           }
           log(`consent ${path}: ${driver}`)
@@ -148,6 +152,7 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
   if (failed) {
     warnings.unshift(
       `The run ended early: ${failure}. The evidence covers only the phases captured before that.`,
+      ...(monitorTimedOut ? [LIVE_TIMEOUT_WARNING] : []),
     )
   }
   const reportDir = resolve(opts.reportDir ?? dirname(resolve(evidenceDir)))

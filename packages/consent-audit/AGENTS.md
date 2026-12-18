@@ -149,11 +149,18 @@ phases captured before that."
   sent together, and gtm-preview makes several calls of its own before navigating, so the setup
   wins in practice; a test that navigated at once still saw it win 20 times in 20. Before a
   consent driver runs, `afterLoad` asks `live()` about the main frame. If the monitor lost the
-  race, was erased, or never started, the run ends with `failed` set to `run` and the warning
-  "The run ended early: the tool's click monitor was not in place in the page from before the
-  page's own scripts, … Repeat the run." Paths none and gpc click nothing that times a choice, so
-  they skip the check. A gtm-preview hook awaited between `newPage` and `goto` would remove the
-  race; none is needed for correctness, since a lost race ends the run.
+  race, was erased, or never started, the run ends with `failed` set to `run` and the warning "The
+  run ended early: the tool's click monitor was not in place in the page from before the page's
+  own scripts, … Repeat the run." Paths none and gpc click nothing that times a choice, so they
+  skip the check. A gtm-preview hook awaited between `newPage` and `goto` would remove the race;
+  none is needed for correctness, since a lost race ends the run.
+- Every `live()` check is limited to `CDP_QUESTION_MS` (3 seconds), like the questions about a
+  frame's listeners, since a paused or busy page may never answer. A check that times out counts
+  as "monitor not in place". Before the consent driver the run ends as above, and the report adds
+  that the browser did not answer within 3 seconds. After a wait it gives the lost-monitor warning
+  with the same explanation. The tests "ends before the consent driver clicks, and says the
+  browser did not answer" and "counts the monitor as lost when the browser never says after a wait
+  whether it runs" pin this, with a CDP session that never answers (`test/silent-cdp.ts`).
 - After each `waitForConsentUpdate`, the recorder asks `live()` about the main frame again, once
   more after the next document has started if the choice reloaded the page. If that fails, or any
   frame reported a loss before the wait ended, the report warns: "The page stopped the tool from
@@ -253,13 +260,13 @@ after it was written, so the report pins the whole bundle.
 
 ## Tests
 
-| Kind                       | Where                                                                            | Needs                            |
-| -------------------------- | -------------------------------------------------------------------------------- | -------------------------------- |
-| Unit                       | `src/**/*.test.ts`                                                               | nothing                          |
-| Bundle and recorder        | `test/evidence.integration.test.ts`, `test/session-evidence.integration.test.ts` | Chromium                         |
-| Runs and the command       | `test/run-audit.integration.test.ts`                                             | Chromium                         |
-| A missing click monitor    | `test/run-audit.monitor.integration.test.ts`                                     | Chromium                         |
-| Against the test container | `test/run-audit.container.integration.test.ts`                                   | Chromium and `GTM_AUTH_WNX8FFXW` |
+| Kind                       | Where                                                                                              | Needs                            |
+| -------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------- |
+| Unit                       | `src/**/*.test.ts`                                                                                 | nothing                          |
+| Bundle and recorder        | `test/evidence.integration.test.ts`, `test/session-evidence.integration.test.ts`                   | Chromium                         |
+| Runs and the command       | `test/run-audit.integration.test.ts`                                                               | Chromium                         |
+| A missing click monitor    | `test/run-audit.monitor.integration.test.ts`, `test/run-audit.monitor-timeout.integration.test.ts` | Chromium                         |
+| Against the test container | `test/run-audit.container.integration.test.ts`                                                     | Chromium and `GTM_AUTH_WNX8FFXW` |
 
 CI has no Chromium, so every browser test skips there and must be run locally
 (`pnpm browsers` once). The fixture site is a copy of gtm-preview's pattern with this package's

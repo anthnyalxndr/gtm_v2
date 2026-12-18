@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { MONITOR_LOST_WARNING, QUESTION_TIMEOUT_WARNING } from '../src/phases'
+import { LIVE_TIMEOUT_WARNING, MONITOR_LOST_WARNING, QUESTION_TIMEOUT_WARNING } from '../src/phases'
 import {
   startMonitor,
   startSessionEvidence,
@@ -13,6 +13,7 @@ import {
 } from '../src/session-evidence'
 import type { EvidenceManifest } from '../src/types'
 import { startFixtureSite, type FixtureSite } from './fixtures/site/server'
+import { silenceCdp } from './silent-cdp'
 
 // No secret is needed, so these run wherever `pnpm browsers` has been run. CI has no Chromium.
 const enabled = existsSync(chromium.executablePath())
@@ -465,9 +466,9 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
   })
 
   it('knows the click monitor runs in the page, before and after a navigation', async () => {
-    expect(await evidence.monitorLive(page)).toBe(true)
+    expect(await evidence.monitorLive(page)).toBe('live')
     await page.goto(site.baseUrl + '/page2.html')
-    expect(await evidence.monitorLive(page)).toBe(true)
+    expect(await evidence.monitorLive(page)).toBe('live')
   })
 
   const rewrite = () =>
@@ -478,10 +479,10 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     })
 
   it('knows the click monitor is gone once the page rewrites its document', async () => {
-    expect(await evidence.monitorLive(page)).toBe(true)
+    expect(await evidence.monitorLive(page)).toBe('live')
     // No new document, so the monitor's globals survive, but its listener does not.
     await rewrite()
-    expect(await evidence.monitorLive(page)).toBe(false)
+    expect(await evidence.monitorLive(page)).toBe('missing')
   })
 
   it('asks the monitor whether it listens without the page seeing an event', async () => {
@@ -493,7 +494,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
         document.addEventListener(type, (e) => g.seen.push(e.type), true)
       }
     })
-    for (let i = 0; i < 3; i++) expect(await evidence.monitorLive(page)).toBe(true)
+    for (let i = 0; i < 3; i++) expect(await evidence.monitorLive(page)).toBe('live')
     expect(await page.evaluate(() => (globalThis as unknown as { seen: string[] }).seen)).toEqual(
       [],
     )
@@ -529,7 +530,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
       await page.click('#cta')
       await page.goto(site.baseUrl + '/page2.html')
     }, page)
-    expect(await evidence.monitorLive(page)).toBe(true)
+    expect(await evidence.monitorLive(page)).toBe('live')
     evidence.consentDriverDone()
     await evidence.capture('after-consent', page)
     expect((await evidence.finish()).warnings).toContain(MONITOR_LOST_WARNING)
@@ -549,7 +550,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
       })
       await frame.getByRole('button').click()
     }, page)
-    expect(await evidence.monitorLive(page)).toBe(true)
+    expect(await evidence.monitorLive(page)).toBe('live')
     evidence.consentDriverDone()
     await evidence.capture('after-consent', page)
     // The frame's monitor put its listener back at once, so the click was still seen.
@@ -586,14 +587,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     const ownDir = await scratch()
     const own = await startSessionEvidence({ dir: ownDir, label: 'silent' })
     const ctx = await browser.newContext(own.contextOptions)
-    const open = ctx.newCDPSession.bind(ctx)
-    ctx.newCDPSession = async (target) => {
-      const session = await open(target)
-      const send = session.send.bind(session) as (m: string, p?: object) => Promise<unknown>
-      ;(session as unknown as { send: typeof send }).send = (method, params) =>
-        method === 'DOMDebugger.getEventListeners' ? new Promise(() => {}) : send(method, params)
-      return session
-    }
+    silenceCdp(ctx, 'DOMDebugger.getEventListeners')
     await own.attach(ctx)
     await ctx.route(
       (url) => url.origin !== site.baseUrl,
@@ -610,6 +604,32 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     own.consentDriverDone()
     await own.capture('after-consent', p)
     expect((await own.finish()).warnings).toEqual([MONITOR_LOST_WARNING, QUESTION_TIMEOUT_WARNING])
+  }, 30_000)
+
+  it('counts the monitor as lost when the browser never says after a wait whether it runs', async () => {
+    const own = await startSessionEvidence({ dir: await scratch(), label: 'silent' })
+    const ctx = await browser.newContext(own.contextOptions)
+    let silent = false
+    silenceCdp(ctx, 'Runtime.evaluate', () => silent)
+    await own.attach(ctx)
+    await ctx.route(
+      (url) => url.origin !== site.baseUrl,
+      (route) => route.abort(),
+    )
+    const p = await ctx.newPage()
+    await own.monitorLive(p)
+    await p.goto(site.baseUrl + '/')
+    expect(await own.monitorLive(p)).toBe('live')
+    await own.capture('before-consent', p)
+    const started = Date.now()
+    await own.watchChoice(async () => {
+      await p.click('#cta')
+      silent = true
+    }, p)
+    expect(Date.now() - started).toBeLessThan(15_000)
+    own.consentDriverDone()
+    await own.capture('after-consent', p)
+    expect((await own.finish()).warnings).toEqual([MONITOR_LOST_WARNING, LIVE_TIMEOUT_WARNING])
   }, 30_000)
 
   it('treats a friendly iframe that later loads a real URL like any other frame', async () => {
@@ -663,10 +683,10 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     const target = await late.newPage()
     await target.goto(site.baseUrl + '/')
     const monitor = await startMonitor(await late.newCDPSession(target), { click() {}, lost() {} })
-    expect(await monitor.live()).toBe(false)
+    expect(await monitor.live()).toBe('missing')
     // The next document gets it before any of its scripts.
     await target.goto(site.baseUrl + '/page2.html')
-    expect(await monitor.live()).toBe(true)
+    expect(await monitor.live()).toBe('live')
   })
 
   it('knows the click monitor is missing from a page it did not set up', async () => {
@@ -676,7 +696,7 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     const recorder = await startSessionEvidence({ dir: await scratch(), label: 'late' })
     await recorder.attach(late)
     await missed.goto(site.baseUrl + '/')
-    expect(await recorder.monitorLive(missed)).toBe(false)
+    expect(await recorder.monitorLive(missed)).toBe('missing')
     await recorder.abandon(silent)
   })
 

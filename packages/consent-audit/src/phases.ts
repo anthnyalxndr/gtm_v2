@@ -121,6 +121,12 @@ export const CDP_QUESTION_MS = 3000
 
 export const QUESTION_TIMEOUT_WARNING = `evidence: In a frame the page had rewritten, the browser did not say within ${CDP_QUESTION_MS / 1000} seconds whether the page had put a listener of its own ahead of the tool's. The tool counted that frame as one where clicks may have gone unseen, which is why the warning above appears.`
 
+/**
+ * Why the click monitor was counted as not running: the browser did not answer in time. It follows
+ * the run-ended line before the consent driver, or the lost-monitor warning after a wait.
+ */
+export const LIVE_TIMEOUT_WARNING = `evidence: The browser did not say within ${CDP_QUESTION_MS / 1000} seconds whether the tool's click monitor was running in the page. The tool counted it as not running, which is why the warning above appears.`
+
 /** One warning per recording the bundle had to leave out. */
 export function omittedWarnings(omitted: readonly OmittedVideo[]): string[] {
   return omitted.map((v) => `evidence: video ${v.path} was left out: ${v.reason}`)

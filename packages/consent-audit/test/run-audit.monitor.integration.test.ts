@@ -20,7 +20,7 @@ vi.mock('../src/session-evidence', async (importOriginal) => {
     ...real,
     startSessionEvidence: async (opts: Parameters<typeof real.startSessionEvidence>[0]) => {
       const recorder = await real.startSessionEvidence(opts)
-      return { ...recorder, monitorLive: () => Promise.resolve(false) }
+      return { ...recorder, monitorLive: () => Promise.resolve('missing' as const) }
     },
   }
 })

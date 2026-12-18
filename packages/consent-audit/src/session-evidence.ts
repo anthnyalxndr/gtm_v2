@@ -8,6 +8,7 @@ import {
   CDP_QUESTION_MS,
   MONITOR_LOST_WARNING,
   QUESTION_TIMEOUT_WARNING,
+  LIVE_TIMEOUT_WARNING,
   choiceOf,
   choiceWarnings,
   omittedWarnings,
@@ -115,9 +116,10 @@ export interface SessionEvidenceRecorder {
   /**
    * Whether the click monitor is running in the page's main frame now. The monitor is set up for
    * each page as the context opens it, alongside gtm-preview's first navigation, so this is how a
-   * run knows the setup won before the clicks that matter.
+   * run knows the setup won before the clicks that matter. `timed-out` when the browser did not
+   * answer within `CDP_QUESTION_MS`; a caller treats it as `missing`.
    */
-  monitorLive(page: Page): Promise<boolean>
+  monitorLive(page: Page): Promise<LiveAnswer>
   /** Screenshot the page, save the cookie jar, and end the phase. */
   capture(phase: Phase, page: Page): Promise<void>
   /**
@@ -195,6 +197,8 @@ export async function startSessionEvidence(opts: {
   const pending = new Set<Promise<void>>()
   // One of them got no answer in time, so its loss was counted without knowing.
   let questionTimedOut = false
+  // The check after a wait got no answer in time, so the monitor was counted as lost.
+  let liveTimedOut = false
   // The document of each click, in the order of `clicks`, when CDP named it.
   const clickDocs: (string | undefined)[] = []
   const onClick: MonitorEvents = {
@@ -249,8 +253,8 @@ export async function startSessionEvidence(opts: {
    * Whether the monitor still runs after a wait. A choice that reloads the page leaves it between
    * documents for a moment, so a first no is asked again once the new document has started.
    */
-  const stillLive = async (page: Page) => {
-    if (await recorder.monitorLive(page)) return true
+  const stillLive = async (page: Page): Promise<LiveAnswer> => {
+    if ((await recorder.monitorLive(page)) === 'live') return 'live'
     await page.waitForLoadState('domcontentloaded').catch(() => {})
     await new Promise((resolve) => setTimeout(resolve, 100))
     return recorder.monitorLive(page)
@@ -270,7 +274,7 @@ export async function startSessionEvidence(opts: {
 
     async monitorLive(page) {
       const monitor = await monitors.get(page)
-      return monitor ? monitor.live() : false
+      return monitor ? monitor.live() : 'missing'
     },
 
     async capture(phase, page) {
@@ -293,7 +297,9 @@ export async function startSessionEvidence(opts: {
         // A loss up to now counts: the listener was back at once, but a listener of the page added
         // in the same task as document.open() comes before it and can stop a click. The check of
         // the main frame also asks CDP, after the reports sent before it.
-        if (page && !(await stillLive(page))) monitorLost = true
+        const answer = page ? await stillLive(page) : 'live'
+        if (answer !== 'live') monitorLost = true
+        if (answer === 'timed-out') liveTimedOut = true
         if (losses > 0) monitorLost = true
         // A rewritten friendly iframe counts only when a click of this wait landed in it.
         if (docs.some((d) => d !== undefined && rewrittenBlank.has(d))) monitorLost = true
@@ -317,6 +323,7 @@ export async function startSessionEvidence(opts: {
         ...omittedWarnings(omitted),
         ...(monitorLost ? [MONITOR_LOST_WARNING] : []),
         ...(monitorLost && questionTimedOut ? [QUESTION_TIMEOUT_WARNING] : []),
+        ...(monitorLost && liveTimedOut ? [LIVE_TIMEOUT_WARNING] : []),
         ...choiceWarnings({
           driverDone: driverDoneAt !== undefined,
           afterConsent: captured.some(({ phase }) => phase === 'after-consent'),
@@ -346,8 +353,24 @@ export async function startSessionEvidence(opts: {
 }
 
 interface Monitor {
-  /** Whether the monitor runs in the target's main frame now. */
-  live(): Promise<boolean>
+  /** Whether the monitor runs in the target's main frame now, within `CDP_QUESTION_MS`. */
+  live(): Promise<LiveAnswer>
+}
+
+/** What a check of the monitor found. `timed-out` counts as `missing`. */
+export type LiveAnswer = 'live' | 'missing' | 'timed-out'
+
+/** `ask`, or `timed-out` if it has not answered within `CDP_QUESTION_MS`. */
+async function withinLimit<T>(ask: Promise<T>): Promise<T | 'timed-out'> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<'timed-out'>((resolve) => {
+    timer = setTimeout(() => resolve('timed-out'), CDP_QUESTION_MS)
+  })
+  try {
+    return await Promise.race([ask, late])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -420,17 +443,8 @@ export async function startMonitor(session: CDPSession, events: MonitorEvents): 
     }),
   ])
   /** Whether the frame's window holds a capture listener of the page, within the time limit. */
-  const pageCaptureListener = async (frame: string | undefined): Promise<ListenerAnswer> => {
-    let timer: NodeJS.Timeout | undefined
-    const late = new Promise<ListenerAnswer>((resolve) => {
-      timer = setTimeout(() => resolve('timed-out'), CDP_QUESTION_MS)
-    })
-    try {
-      return await Promise.race([askListeners(frame), late])
-    } finally {
-      clearTimeout(timer)
-    }
-  }
+  const pageCaptureListener = (frame: string | undefined): Promise<ListenerAnswer> =>
+    withinLimit(askListeners(frame))
   /** The question itself; true if the answer cannot be had. */
   const askListeners = async (frame: string | undefined): Promise<ListenerAnswer> => {
     const contextId = frame === undefined ? undefined : mainWorlds.get(frame)
@@ -452,21 +466,24 @@ export async function startMonitor(session: CDPSession, events: MonitorEvents): 
       return 'yes'
     }
   }
+  /** The check itself, with no time limit. */
+  const askLive = async (): Promise<LiveAnswer> => {
+    try {
+      const { frameTree } = await session.send('Page.getFrameTree')
+      const contextId = worlds.get(frameTree.frame.id)
+      if (contextId === undefined) return 'missing'
+      const { result } = await session.send('Runtime.evaluate', {
+        expression: LIVE_CHECK,
+        contextId,
+        returnByValue: true,
+      })
+      return result.value === true ? 'live' : 'missing'
+    } catch {
+      return 'missing'
+    }
+  }
   return {
-    async live() {
-      try {
-        const { frameTree } = await session.send('Page.getFrameTree')
-        const contextId = worlds.get(frameTree.frame.id)
-        if (contextId === undefined) return false
-        const { result } = await session.send('Runtime.evaluate', {
-          expression: LIVE_CHECK,
-          contextId,
-          returnByValue: true,
-        })
-        return result.value === true
-      } catch {
-        return false
-      }
-    },
+    // A paused or busy frame may never answer, and a run must not wait for it forever.
+    live: () => withinLimit(askLive()),
   }
 }
