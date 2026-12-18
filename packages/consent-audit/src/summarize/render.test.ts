@@ -1,0 +1,155 @@
+import { describe, expect, it } from 'vitest'
+import type { ConsentAuditReport } from '../types'
+import {
+  acceptReport,
+  containerFailedReport,
+  declineReport,
+  failedDeclineReport,
+  gpcReport,
+  noEvidenceReport,
+  noneReport,
+  warnedAcceptReport,
+} from './fixtures/reports'
+import { renderStatement, type Section } from './render'
+
+const section = (report: ConsentAuditReport): Section => ({
+  report,
+  source: `${report.consent.path}.report.json`,
+  evidenceDir: report.evidence.dir,
+})
+
+/** The lines of one `### phase` block of one `## section`, up to the next heading. */
+function block(markdown: string, sectionTitle: string, phaseTitle: string): string[] {
+  const sections = markdown.split(/^## /m)
+  const body = sections.find((s) => s.startsWith(sectionTitle))
+  if (!body) throw new Error(`no section ${sectionTitle}`)
+  const phase = body.split(/^### /m).find((p) => p.startsWith(`${phaseTitle}\n`))
+  if (!phase) throw new Error(`no phase ${phaseTitle} in ${sectionTitle}`)
+  return phase.split('\n').filter((line) => line !== '')
+}
+
+describe('renderStatement', () => {
+  it('renders the four paths as the golden statement', async () => {
+    const markdown = renderStatement(
+      [noneReport(), acceptReport(), declineReport(), gpcReport()].map(section),
+    )
+    await expect(markdown).toMatchFileSnapshot('./fixtures/statement.md')
+  })
+
+  it('renders a no-evidence, a warned and a failed run as the second golden statement', async () => {
+    const markdown = renderStatement(
+      [noEvidenceReport(), warnedAcceptReport(), failedDeclineReport()].map(section),
+    )
+    await expect(markdown).toMatchFileSnapshot('./fixtures/qualified.md')
+  })
+
+  it('names the site, the period covered with offsets, the container and the environment', () => {
+    const markdown = renderStatement([noneReport(), gpcReport()].map(section))
+    expect(markdown).toContain('# Consent statement for https://shop.example.com\n')
+    expect(markdown).toContain(
+      '- Period covered: 2026-12-17T15:54:03.000-06:00 to 2026-12-17T15:55:17.000-06:00',
+    )
+    expect(markdown).toContain('- Google Tag Manager container: GTM-FIXTURE, environment 2')
+  })
+
+  it('keeps the gcs value verbatim and gives a hit without one as not sent', () => {
+    const markdown = renderStatement([section(gpcReport())])
+    expect(markdown).toContain(
+      '| Google Analytics 4 | `region1.google-analytics.com/g/collect` | stopped by the tool, not sent | `G100` | cookieless ping, allowed |',
+    )
+    expect(markdown).toContain(
+      '| Meta Pixel | `www.facebook.com/tr` | stopped by the tool, not sent | not sent | not allowed |',
+    )
+  })
+
+  it('prints each warning directly under the hit count of every phase it affects', () => {
+    const report = warnedAcceptReport()
+    const [video, clicks] = report.warnings
+    const markdown = renderStatement([section(report)])
+    const title = 'Consent accepted'
+    const before = block(markdown, title, 'Before consent')
+    expect(before.slice(1, 4)).toEqual([
+      'Hits attempted: 1 (1 Google Analytics 4).',
+      `> Warning: ${video}`,
+      `> Warning: ${clicks}`,
+    ])
+    const after = block(markdown, title, 'After the choice')
+    expect(after.slice(1, 4)).toEqual([
+      'Hits attempted: 3 (1 Google Analytics 4, 1 Google Ads, 1 Meta Pixel).',
+      `> Warning: ${video}`,
+      `> Warning: ${clicks}`,
+    ])
+    const end = block(markdown, title, 'End of the visit')
+    expect(end.slice(1, 3)).toEqual([
+      'Hits attempted: 1 (1 Google Analytics 4).',
+      `> Warning: ${video}`,
+    ])
+    expect(end.join('\n')).not.toContain(clicks)
+  })
+
+  it('says the verdict is qualified when the run has a warning, and not otherwise', () => {
+    expect(renderStatement([section(warnedAcceptReport())])).toContain(
+      '**Verdict: Pass, qualified by 2 warnings below.** Before consent the site attempted 1 hit, of which 1 was a cookieless ping, and set no tracking cookies.',
+    )
+    expect(renderStatement([section(acceptReport())])).toContain(
+      '**Verdict: Pass.** Before consent the site attempted 1 hit',
+    )
+  })
+
+  it('lists what the policy does not allow on the verdict line', () => {
+    expect(renderStatement([section(gpcReport())])).toContain(
+      '**Verdict: Does not pass.** Before consent the site attempted 1 hit, of which 1 was a cookieless ping, and set no tracking cookies. Not allowed by the policy: 1 Meta Pixel hit later in the visit; tracking cookie _fbp at the end of the visit.',
+    )
+  })
+
+  it('says at the top of its section that a run ended early, and still renders what it has', () => {
+    const markdown = renderStatement([section(failedDeclineReport())])
+    const body = markdown.split(/^## /m).find((s) => s.startsWith('Consent declined'))!
+    const lines = body.split('\n').filter((l) => l !== '')
+    expect(lines[1]).toBe(
+      '> This run ended early, while the page loaded or the consent choice was being made (stage `afterLoad`). The statement below shows only what the run captured before that.',
+    )
+    expect(lines[2]).toMatch(/^\*\*Verdict: Incomplete, qualified by 1 warning below\.\*\*/)
+    expect(block(markdown, 'Consent declined', 'After the choice')[1]).toBe(
+      'This phase was not captured, because the run ended before it.',
+    )
+    const late = block(markdown, 'Consent declined', 'After the run ended early')
+    expect(late[1]).toBe('Hits attempted: 1 (1 Google Analytics 4).')
+    expect(late[2]).toMatch(/^> Warning: The run ended early: /)
+  })
+
+  it('renders a run with no session, saying what is not available', () => {
+    const markdown = renderStatement([section(containerFailedReport())])
+    expect(markdown).toContain(
+      '> This run ended early, because Google Tag Manager refused to load the container (stage `container`).',
+    )
+    expect(markdown).toContain(
+      "Not available: the run ended before the tool received Google Tag Manager's record of the session.",
+    )
+    expect(markdown).toContain('Hits attempted: none.')
+  })
+
+  it('notes that no bundle was captured, with the manifest hash', () => {
+    const report = noEvidenceReport()
+    const markdown = renderStatement([section(report)])
+    expect(markdown).toContain(
+      `No evidence bundle was captured for this run: there are no screenshots, cookie snapshots or recordings. The folder \`none\` holds only its manifest, \`manifest.json\`, 1318 bytes, SHA-256 \`${report.evidence.manifest.sha256}\`.`,
+    )
+    expect(markdown).toContain('No cookie snapshot was taken in this phase.')
+  })
+
+  it('lists every evidence file with its hash and size, and an omitted recording with its reason', () => {
+    const report = warnedAcceptReport()
+    const markdown = renderStatement([section(report)])
+    for (const f of report.evidence.files) {
+      expect(markdown).toContain(`| \`${f.path}\` | ${f.bytes} | \`${f.sha256}\` |`)
+    }
+    expect(markdown).toContain(`- \`video/page-1.webm\`: ${report.evidence.omitted[0]!.reason}`)
+  })
+
+  it('keeps a table cell intact when a value holds a pipe or a backtick', () => {
+    const report = noneReport()
+    report.evidence.cookies['before-consent']!.cookies[0]!.name = 'a|b`c'
+    expect(renderStatement([section(report)])).toContain('| ``a\\|b`c`` | .shop.example.com |')
+  })
+})

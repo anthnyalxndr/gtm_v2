@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseArgs } from './parse-args'
+import { parseArgs, usage } from './parse-args'
 
 const base = ['run', 's.json', '--evidence', 'ev']
 
@@ -50,5 +50,35 @@ describe('parseArgs', () => {
     [[...base, '--path', 'none', '--pause'], /unknown option --pause/],
   ])('refuses %j', (argv, message) => {
     expect(() => parseArgs(argv)).toThrow(message)
+  })
+})
+
+describe('parseArgs summarize', () => {
+  it('takes one or more reports and an optional --out, in any order', () => {
+    expect(parseArgs(['summarize', 'a.json'])).toEqual({ kind: 'summarize', reports: ['a.json'] })
+    expect(parseArgs(['summarize', 'a.json', '--out', 's.md', 'b.json', 'c.json'])).toEqual({
+      kind: 'summarize',
+      reports: ['a.json', 'b.json', 'c.json'],
+      out: 's.md',
+    })
+  })
+
+  it.each([
+    [['summarize'], /summarize needs at least one report file/],
+    [['summarize', '--out', 's.md'], /summarize needs at least one report file/],
+    [['summarize', 'a.json', '--out'], /--out needs a value/],
+    [['summarize', 'a.json', '--out', '--headed'], /--out needs a value/],
+    [['summarize', 'a.json', '--out', 'x.md', '--out', 'y.md'], /--out was given twice/],
+    [['summarize', 'a.json', '--path', 'none'], /unknown option --path for summarize/],
+    [['summarize', 'a.json', '--headed'], /unknown option --headed for summarize/],
+  ])('refuses %j', (argv, message) => {
+    expect(() => parseArgs(argv)).toThrow(message)
+  })
+
+  it('describes both commands in the usage', () => {
+    expect(usage).toContain('consent-audit run <scenario.json>')
+    expect(usage).toContain(
+      'consent-audit summarize <report.json> [<report.json> ...] [--out <statement.md>]',
+    )
   })
 })

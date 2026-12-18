@@ -39,7 +39,7 @@ consent-audit run <scenario.json> --path none|accept|decline|gpc [--driver <path
 - `--evidence` is a new or empty directory. The command refuses a directory that holds anything.
 - `--out` defaults to `<folder>.report.json` beside the evidence directory, and may not be inside
   it. The directory is resolved first, so `--evidence .` run in `site/ev` writes `site/ev.report.json`.
-- Exit codes, which the step that summarises reports (#94) relies on:
+- Exit codes:
 
   | Code | Meaning                                                                                 |
   | ---- | --------------------------------------------------------------------------------------- |
@@ -50,6 +50,72 @@ consent-audit run <scenario.json> --path none|accept|decline|gpc [--driver <path
   Code 2 covers bad arguments, an unreadable scenario, a missing or unsafe code, an evidence
   directory that is not empty, a driver module that does not load, and a container rejected
   before the first capture.
+
+## Summarizing reports for counsel
+
+```
+consent-audit summarize <report.json> [<report.json> ...] [--out <statement.md>]
+```
+
+`summarize` renders run reports as one markdown statement for counsel. It is a pure renderer over
+report JSON and never opens a browser. Without `--out` it prints the statement. It exits 0 when
+the statement is written and 2 when an argument or a report was refused.
+
+- Each report is validated with `ConsentAuditReportSchema` (`src/summarize/load.ts`). A bare
+  gtm-preview `SessionReport` is refused with a message that says to run the scenario through
+  `consent-audit run`. Two reports on one consent path are refused with a message naming both
+  files, and so are reports of different site origins, containers or environments, since the
+  header names one of each. `--out` may not name one of the reports.
+- `evidence.dir` is resolved against the directory of the report it came from. The statement names
+  that folder, and each report, relative to the statement's own folder, or to the working
+  directory when the statement is printed, so the statement, reports and bundles move together.
+- The statement opens with the site, the period covered (earliest `startedAt` to latest
+  `finishedAt`, verbatim, so ISO 8601 with the offset), the container and environment, a short
+  guide for the reader, and the policy in plain sentences generated from the policy module. Then
+  one section per report in the order none, accept, decline, gpc.
+- A section starts with a note when the run ended early (`failed`), then a one-line verdict, then
+  the facts of the visit. Then one block per phase (before consent, after the choice, end of the
+  visit), and a block for hits after a run ended early when there are any. Each block has the hit
+  count, the warnings that qualify it, a table of the hits (vendor, host and path, outcome, the
+  gcs parameter verbatim, and the policy's verdict on the hit), the cookies of that phase's
+  snapshot grouped by party, and the consent states GTM recorded at its events in the phase. A
+  phase that was not captured says why. Then GTM's tag decisions per phase for the primary
+  container, its mismatches, any unattributed hits and the session's own notes. Then the
+  evidence: the bundle folder, the manifest with its size and SHA-256, every file with size and
+  SHA-256, and each omitted recording with its reason. A report with no files, no omitted
+  recording and no cookie snapshot says that no bundle was captured.
+- Warnings are printed verbatim, as `> Warning: ...` lines directly under the hit count of every
+  phase they qualify (`src/summarize/warnings.ts`). A warning about the moment of the choice
+  (no click, several clicks or presses, a lost click monitor, a page too busy to answer) qualifies
+  before consent and after the choice, because it can put a hit on the wrong side of the choice.
+  Any other warning, including one this package does not know yet, qualifies every phase. The
+  matching uses the constants in `src/phases.ts`, so reword a warning there and the test in
+  `warnings.test.ts` will say whether it is still placed. The verdict line says "qualified by N
+  warnings below" whenever the run has a warning.
+- GTM events are placed in phases by their own `at`, which the page's clock took. Hits are timed
+  by Node's clock; on one machine the two agree to within milliseconds.
+
+### The policy module
+
+`src/summarize/policy.ts` holds every judgement the statement makes, and nothing else does:
+
+- `VENDORS`, keyed by gtm-preview's vendor id, gives each vendor a label and says whether it may
+  send cookieless pings. Seeded from the DeepScribe engagement's `TRACKERS` map: Google Analytics 4
+  and Google Ads may; Microsoft Advertising, Meta, LinkedIn, TikTok and Pinterest must send
+  nothing. Floodlight is held to the stricter rule until the owner decides. A vendor missing from
+  the table must send nothing.
+- A cookieless ping is a hit from a cookieless vendor whose gcs is exactly `G100`.
+- A tracking cookie is any third-party cookie, or a first-party cookie whose name matches the
+  short list of tracker names (`_ga`, `_gcl_*`, `_fbp`, `_uetvid`, `hubspotutk` and so on).
+- `ruleFor(path, phase)`: before consent is restricted on every path. After an accept, the rest of
+  the visit is open. After a decline, with Global Privacy Control, or with no choice, the whole
+  visit stays restricted. Hits after a run ended early follow the end-of-visit rule. A restricted
+  phase allows only cookieless pings and no tracking cookies; an open phase allows anything.
+- `judgeReport` gives pass, does not pass, or incomplete (the run ended early and nothing it
+  captured breaks the policy), the before-consent counts the verdict line calls out, and each
+  problem in plain words. `describePolicy` writes the policy into the statement.
+
+Change the policy only there, and change `policy.test.ts` with it.
 
 ## How a run uses gtm-preview
 
@@ -248,9 +314,10 @@ One zod schema, `ConsentAuditReportSchema` in `src/types.ts`, exported from the 
 | `session`                  | gtm-preview's `SessionReport`, as `buildReport` made it; absent when it rejected        |
 
 `evidence.dir` is the bundle directory relative to the directory the report is in, with forward
-slashes, so a report and its bundle can be moved together. #94 resolves it against the report's
-own directory. `evidence.manifest` is `manifest.json` itself, `{ path, bytes, sha256 }`, hashed
-after it was written, so the report pins the whole bundle.
+slashes, so a report and its bundle can be moved together. `summarize` resolves it against the
+report's own directory (`evidenceDirOf` in `src/summarize/load.ts`). `evidence.manifest` is
+`manifest.json` itself, `{ path, bytes, sha256 }`, hashed after it was written, so the report pins
+the whole bundle.
 
 ## Secrets
 
@@ -275,10 +342,16 @@ after it was written, so the report pins the whole bundle.
 | Kind                       | Where                                                                                              | Needs                            |
 | -------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------- |
 | Unit                       | `src/**/*.test.ts`                                                                                 | nothing                          |
+| Statements (golden files)  | `src/summarize/render.test.ts` against `src/summarize/fixtures/*.md`                               | nothing                          |
 | Bundle and recorder        | `test/evidence.integration.test.ts`, `test/session-evidence.integration.test.ts`                   | Chromium                         |
 | Runs and the command       | `test/run-audit.integration.test.ts`                                                               | Chromium                         |
 | A missing click monitor    | `test/run-audit.monitor.integration.test.ts`, `test/run-audit.monitor-timeout.integration.test.ts` | Chromium                         |
 | Against the test container | `test/run-audit.container.integration.test.ts`                                                     | Chromium and `GTM_AUTH_WNX8FFXW` |
+
+The fixture reports for `summarize` are built in `src/summarize/fixtures/reports.ts` and parsed
+with the report schema, one per path plus a warned, a failed, a no-evidence and a bare session
+report. The two golden statements are compared byte for byte; after a deliberate wording change,
+update them with `-u` and read the diff. The root `.prettierignore` keeps prettier off them.
 
 CI has no Chromium, so every browser test skips there and must be run locally
 (`pnpm browsers` once). The fixture site is a copy of gtm-preview's pattern with this package's
@@ -294,6 +367,8 @@ Run these from this directory, or from the root with `pnpm --filter @anthnyalxnd
 | ---------------------- | ----------------------------------------------------------- |
 | Chromium (one time)    | `pnpm browsers`                                             |
 | Run the command (dev)  | `pnpm dev run <scenario.json> --path none --evidence <dir>` |
+| Summarize reports      | `pnpm dev summarize <report.json> ... --out <statement.md>` |
+| Update golden files    | `pnpm vitest run src/summarize/render.test.ts -u`           |
 | Build                  | `pnpm build`                                                |
 | This package's checks  | `pnpm verify` (lint, typecheck, test)                       |
 | One test file          | `pnpm vitest run src/phases.test.ts`                        |

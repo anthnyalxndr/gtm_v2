@@ -1,9 +1,11 @@
 import { mkdir, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { loadScenario, runnableFromEnv, ScenarioError } from '@anthnyalxndr/gtm-preview/lib'
 import { AuditUsageError, runAudit } from '../run'
+import { evidenceDirOf, loadReports, SummarizeError } from '../summarize/load'
+import { renderStatement } from '../summarize/render'
 import type { ConsentAuditReport, Phase } from '../types'
-import { parseArgs, usage, UsageError, type RunCommand } from './parse-args'
+import { parseArgs, usage, UsageError, type RunCommand, type SummarizeCommand } from './parse-args'
 
 export interface Io {
   env: Record<string, string | undefined>
@@ -20,11 +22,13 @@ const defaultIo: Io = {
 }
 
 /**
- * The command line. Exit codes:
+ * The command line. Exit codes of `run`:
  * - 0: the run finished and its report is written.
  * - 1: the run ended early and its report is written; `failed` in it says where.
  * - 2: no report was written. The command could not start (bad arguments, an unreadable scenario,
  *   a missing code, a directory that is not empty), or the run failed before capturing anything.
+ *
+ * `summarize` exits 0 when the statement is written and 2 when an argument or a report was refused.
  */
 export async function main(argv: readonly string[], io: Io = defaultIo): Promise<number> {
   let command
@@ -40,7 +44,7 @@ export async function main(argv: readonly string[], io: Io = defaultIo): Promise
     return 0
   }
   try {
-    return await run(command, io)
+    return command.kind === 'summarize' ? await summarize(command, io) : await run(command, io)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     io.err(`consent-audit: ${message}`)
@@ -85,6 +89,35 @@ async function run(command: RunCommand, io: Io): Promise<number> {
     `evidence bundle written to ${evidenceDir} (${report.evidence.files.length} files and manifest.json)`,
   )
   return report.failed ? 1 : 0
+}
+
+/**
+ * Renders the reports as one statement. Paths in it (the reports and their evidence folders) are
+ * relative to the statement's folder, or to the working directory when it goes to standard output.
+ */
+async function summarize(command: SummarizeCommand, io: Io): Promise<number> {
+  const out = command.out === undefined ? undefined : resolve(io.cwd, command.out)
+  const loaded = await loadReports(command.reports, io.cwd)
+  if (out && loaded.some((item) => item.path === out)) {
+    throw new SummarizeError(`--out would overwrite the report ${command.out}`)
+  }
+  const base = out ? dirname(out) : io.cwd
+  const shown = (path: string) => relative(base, path).split(sep).join('/') || '.'
+  const statement = renderStatement(
+    loaded.map((item) => ({
+      report: item.report,
+      source: shown(item.path),
+      evidenceDir: shown(evidenceDirOf(item)),
+    })),
+  )
+  if (!out) {
+    io.out(statement.trimEnd())
+    return 0
+  }
+  await mkdir(dirname(out), { recursive: true })
+  await writeFile(out, statement)
+  io.out(`statement written to ${out}`)
+  return 0
 }
 
 /**
