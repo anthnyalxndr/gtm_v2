@@ -87,11 +87,29 @@ const DECISION: Record<string, string> = {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
-/** A code span that survives any content, safe inside a table cell. */
-function code(value: string): string {
-  const fence = value.includes('`') ? '``' : '`'
-  const pad = value.startsWith('`') || value.endsWith('`') ? ' ' : ''
-  return `${fence}${pad}${value}${pad}${fence}`
+/**
+ * A code span that no content can close early: its fence is one backtick longer than the longest
+ * run of backticks in the value, and line breaks become spaces.
+ */
+export function code(value: string): string {
+  const flat = value.replace(/\r?\n/g, ' ')
+  const longest = Math.max(0, ...(flat.match(/`+/g) ?? []).map((run) => run.length))
+  const fence = '`'.repeat(longest + 1)
+  const pad = flat.startsWith('`') || flat.endsWith('`') ? ' ' : ''
+  return `${fence}${pad}${flat}${pad}${fence}`
+}
+
+/**
+ * Text from a report, shown as itself. The site under audit sets much of it (page addresses, event
+ * and cookie names, error messages), so markdown and HTML in it are escaped and line breaks become
+ * spaces, and it cannot add a heading, a link, a verdict or a tag to the statement. Pipes are left
+ * to `cell`, which escapes them inside tables.
+ */
+export function text(value: string): string {
+  return value
+    .replace(/\r?\n/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/[\\`*_[\]<>~]/g, (c) => `\\${c}`)
 }
 
 /** Text made safe for one table cell. */
@@ -124,9 +142,9 @@ function header(sections: readonly Section[]): string[] {
     Date.parse(b.report.finishedAt) > Date.parse(a.report.finishedAt) ? b : a,
   ).report.finishedAt
   return [
-    `# Consent statement for ${report.site.origin}`,
+    `# Consent statement for ${text(report.site.origin)}`,
     '',
-    `- Site: ${report.site.origin}`,
+    `- Site: ${text(report.site.origin)}`,
     `- Period covered: ${earliest} to ${latest}`,
     `- Google Tag Manager container: ${report.container}, environment ${report.environment}`,
     `- Visits: ${sections.length}, one per consent path: ${sections.map((s) => PATH_SHORT[s.report.consent.path]).join(', ')}`,
@@ -168,8 +186,8 @@ function renderSection({ report, source, evidenceDir }: Section): string[] {
   lines.push(
     `- Report: ${code(source)}`,
     `- Visit: ${report.startedAt} to ${report.finishedAt}`,
-    `- Start page: ${report.site.startUrl}`,
-    `- Scenario: ${report.scenario}`,
+    `- Start page: ${text(report.site.startUrl)}`,
+    `- Scenario: ${text(report.scenario)}`,
     ...('driver' in consent ? [`- Script that made the choice: ${code(consent.driver)}`] : []),
     `- Global Privacy Control signal: ${consent.gpc ? 'sent on every request' : 'not sent'}`,
     ...(report.session ? [`- Vendor hits: ${HIT_POLICY[report.session.hitPolicy]}`] : []),
@@ -201,10 +219,12 @@ function verdictLine(verdict: Verdict, warnings: number): string {
         ? `Before consent the site ${hits}. No cookie snapshot was taken before consent, so its cookies were not checked.`
         : b.trackingCookies.length === 0
           ? `Before consent the site ${hits}${and} set no tracking cookies.`
-          : `Before consent the site ${hits}${and} set ${plural(b.trackingCookies.length, 'tracking cookie')} (${b.trackingCookies.join(', ')}).`
+          : `Before consent the site ${hits}${and} set ${plural(b.trackingCookies.length, 'tracking cookie')} (${text(b.trackingCookies.join(', '))}).`
   }
   const problems =
-    verdict.problems.length > 0 ? ` Not allowed by the policy: ${verdict.problems.join('; ')}.` : ''
+    verdict.problems.length > 0
+      ? ` Not allowed by the policy: ${text(verdict.problems.join('; '))}.`
+      : ''
   const later = verdict.unchecked.filter((p) => p !== 'before-consent')
   const unchecked =
     later.length > 0
@@ -223,17 +243,17 @@ function renderPhase(report: ConsentAuditReport, phase: Phase | null): string[] 
         ? 'This path makes no choice on the banner, so the visit has no phase after a choice.'
         : 'This phase was not captured, because the run ended before it.'
     lines.push(why)
-    for (const w of warningsFor(report.warnings, phase)) lines.push('', `> Warning: ${w}`)
+    for (const w of warningsFor(report.warnings, phase)) lines.push('', `> Warning: ${text(w)}`)
     return lines
   }
   const hits = report.hits.filter((h) => h.phase === phase)
   const byVendor = new Map<string, number>()
   for (const h of hits) byVendor.set(h.vendor, (byVendor.get(h.vendor) ?? 0) + 1)
-  const breakdown = [...byVendor].map(([v, n]) => `${n} ${vendorLabel(v)}`).join(', ')
+  const breakdown = [...byVendor].map(([v, n]) => `${n} ${text(vendorLabel(v))}`).join(', ')
   lines.push(
     hits.length === 0 ? 'Hits attempted: none.' : `Hits attempted: ${hits.length} (${breakdown}).`,
   )
-  for (const w of warningsFor(report.warnings, phase)) lines.push('', `> Warning: ${w}`)
+  for (const w of warningsFor(report.warnings, phase)) lines.push('', `> Warning: ${text(w)}`)
   if (phase === null) {
     lines.push(
       '',
@@ -252,7 +272,7 @@ function renderPhase(report: ConsentAuditReport, phase: Phase | null): string[] 
       ...table(
         ['Vendor', 'Host and path', 'Outcome', 'gcs', 'Policy'],
         hits.map((h) => [
-          vendorLabel(h.vendor),
+          text(vendorLabel(h.vendor)),
           code(`${h.host}${h.path}`),
           OUTCOME[h.outcome],
           h.params.gcs === undefined ? 'not sent' : code(h.params.gcs),
@@ -270,7 +290,7 @@ function renderCookies(report: ConsentAuditReport, phase: Phase): string[] {
   const snapshot = report.evidence.cookies[phase]
   if (!snapshot) return ['No cookie snapshot was taken in this phase.']
   const lines = [
-    `Cookies present when the snapshot was taken at ${snapshot.capturedAt}, on ${snapshot.pageUrl}:`,
+    `Cookies present when the snapshot was taken at ${text(snapshot.capturedAt)}, on ${text(snapshot.pageUrl)}:`,
   ]
   for (const party of ['first', 'third'] as const) {
     const cookies = snapshot.cookies.filter((c) => c.party === party)
@@ -287,8 +307,8 @@ function renderCookies(report: ConsentAuditReport, phase: Phase): string[] {
         ['Name', 'Domain', 'Expires', 'Tracking cookie'],
         cookies.map((c: CookieEvidence) => [
           code(c.name),
-          c.domain,
-          c.expires ?? 'when the browser closes',
+          text(c.domain),
+          c.expires === null ? 'when the browser closes' : text(c.expires),
           isTrackingCookie(c) ? 'yes' : 'no',
         ]),
       ),
@@ -304,7 +324,7 @@ function eventsIn(report: ConsentAuditReport, phase: Phase | null): EventReport[
 function consentState(consent: Record<string, boolean>): string {
   const keys = Object.keys(consent).sort()
   if (keys.length === 0) return 'none reported'
-  return keys.map((k) => `${k} ${consent[k] ? 'granted' : 'denied'}`).join(', ')
+  return keys.map((k) => `${text(k)} ${consent[k] ? 'granted' : 'denied'}`).join(', ')
 }
 
 function renderConsentState(report: ConsentAuditReport, phase: Phase | null): string[] {
@@ -356,7 +376,7 @@ function renderGtm(report: ConsentAuditReport): string[] {
   }
   if (session.errors.length > 0) {
     lines.push('', 'Notes the tool recorded during the session:', '')
-    for (const e of session.errors) lines.push(`- ${e}`)
+    for (const e of session.errors) lines.push(`- ${text(e)}`)
   }
   return lines
 }
@@ -387,7 +407,7 @@ function tagTable(report: ConsentAuditReport, session: SessionReport): string[] 
     ...table(
       ['Tag', 'Type', ...columns.map((p) => (p ? PHASE_TITLE[p] : 'After the run ended early'))],
       [...tags].map(([name, { type, counts }]) => [
-        name,
+        text(name),
         type ? code(type) : 'unknown',
         ...columns.map((p) => {
           const c = counts.get(p)
@@ -402,12 +422,12 @@ function mismatches(report: ConsentAuditReport, session: SessionReport): string[
   const lines: string[] = []
   for (const event of session.events) {
     const phase = phaseAt(report.phases, event.at)
-    const where = `${phase ? PHASE_TITLE[phase] : 'After the run ended early'}, at the Google Tag Manager event ${code(event.eventName)} on ${event.pageUrl ?? 'an unknown page'}`
+    const where = `${phase ? PHASE_TITLE[phase] : 'After the run ended early'}, at the Google Tag Manager event ${code(event.eventName)} on ${event.pageUrl === undefined ? 'an unknown page' : text(event.pageUrl)}`
     for (const m of event.mismatches) {
       lines.push(
         m.kind === 'tag_without_hit'
           ? `- ${where}: the tag ${code(m.tag)} ran, but the tool recorded no hit attempted for that event.`
-          : `- ${where}: a ${vendorLabel(m.vendor)} hit to ${code(m.host)} was attempted, but no tag that ran could have sent it.`,
+          : `- ${where}: a ${text(vendorLabel(m.vendor))} hit to ${code(m.host)} was attempted, but no tag that ran could have sent it.`,
       )
     }
   }
@@ -441,7 +461,7 @@ function renderEvidence(report: ConsentAuditReport, dir: string): string[] {
   )
   if (evidence.omitted.length > 0) {
     lines.push('', 'Recordings left out of the bundle:', '')
-    for (const o of evidence.omitted) lines.push(`- ${code(o.path)}: ${o.reason}`)
+    for (const o of evidence.omitted) lines.push(`- ${code(o.path)}: ${text(o.reason)}`)
   }
   return lines
 }

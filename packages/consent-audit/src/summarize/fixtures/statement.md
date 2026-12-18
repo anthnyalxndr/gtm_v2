@@ -57,7 +57,7 @@ Consent state Google Tag Manager saw:
 
 | Consent state | Google Tag Manager events |
 | --- | --- |
-| ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `gtm.js`) |
+| ad\_personalization denied, ad\_storage denied, ad\_user\_data denied, analytics\_storage denied | 1 (first: `gtm.js`) |
 
 ### After the choice
 
@@ -85,7 +85,7 @@ Consent state Google Tag Manager saw:
 
 | Consent state | Google Tag Manager events |
 | --- | --- |
-| ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `page_view`) |
+| ad\_personalization denied, ad\_storage denied, ad\_user\_data denied, analytics\_storage denied | 1 (first: `page_view`) |
 
 ### What Google Tag Manager reported
 
@@ -142,7 +142,7 @@ Consent state Google Tag Manager saw:
 
 | Consent state | Google Tag Manager events |
 | --- | --- |
-| ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `gtm.js`) |
+| ad\_personalization denied, ad\_storage denied, ad\_user\_data denied, analytics\_storage denied | 1 (first: `gtm.js`) |
 
 ### After the choice
 
@@ -176,7 +176,7 @@ Consent state Google Tag Manager saw:
 
 | Consent state | Google Tag Manager events |
 | --- | --- |
-| ad_personalization granted, ad_storage granted, ad_user_data granted, analytics_storage granted | 1 (first: `cookie_consent_update`) |
+| ad\_personalization granted, ad\_storage granted, ad\_user\_data granted, analytics\_storage granted | 1 (first: `cookie_consent_update`) |
 
 ### End of the visit
 
@@ -208,7 +208,7 @@ Consent state Google Tag Manager saw:
 
 | Consent state | Google Tag Manager events |
 | --- | --- |
-| ad_personalization granted, ad_storage granted, ad_user_data granted, analytics_storage granted | 1 (first: `page_view`) |
+| ad\_personalization granted, ad\_storage granted, ad\_user\_data granted, analytics\_storage granted | 1 (first: `page_view`) |
 
 ### What Google Tag Manager reported
 
@@ -269,7 +269,7 @@ Consent state Google Tag Manager saw:
 
 | Consent state | Google Tag Manager events |
 | --- | --- |
-| ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `gtm.js`) |
+| ad\_personalization denied, ad\_storage denied, ad\_user\_data denied, analytics\_storage denied | 1 (first: `gtm.js`) |
 
 ### After the choice
 
@@ -294,7 +294,7 @@ Consent state Google Tag Manager saw:
 
 | Consent state | Google Tag Manager events |
 | --- | --- |
-| ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `cookie_consent_update`) |
+| ad\_personalization denied, ad\_storage denied, ad\_user\_data denied, analytics\_storage denied | 1 (first: `cookie_consent_update`) |
 
 ### End of the visit
 
@@ -345,7 +345,7 @@ The evidence bundle is in the folder `decline`. Its manifest is `manifest.json`,
 
 ## Global Privacy Control sent (path gpc)
 
-**Verdict: Does not pass.** Before consent the site attempted 1 hit, of which 1 was a cookieless ping, and set no tracking cookies. Not allowed by the policy: 1 Meta Pixel hit later in the visit; tracking cookie _fbp at the end of the visit.
+**Verdict: Does not pass.** Before consent the site attempted 1 hit, of which 1 was a cookieless ping, and set no tracking cookies. Not allowed by the policy: 1 Meta Pixel hit later in the visit; tracking cookie \_fbp at the end of the visit.
 
 - Report: `gpc.report.json`
 - Visit: 2026-12-17T15:55:03.000-06:00 to 2026-12-17T15:55:17.000-06:00
@@ -372,7 +372,7 @@ Consent state Google Tag Manager saw:
 
 | Consent state | Google Tag Manager events |
 | --- | --- |
-| ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `gtm.js`) |
+| ad\_personalization denied, ad\_storage denied, ad\_user\_data denied, analytics\_storage denied | 1 (first: `gtm.js`) |
 
 ### After the choice
 
@@ -401,7 +401,7 @@ Consent state Google Tag Manager saw:
 
 | Consent state | Google Tag Manager events |
 | --- | --- |
-| ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `scroll`) |
+| ad\_personalization denied, ad\_storage denied, ad\_user\_data denied, analytics\_storage denied | 1 (first: `scroll`) |
 
 ### What Google Tag Manager reported
 

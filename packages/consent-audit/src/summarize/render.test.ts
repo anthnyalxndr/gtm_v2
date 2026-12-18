@@ -11,7 +11,7 @@ import {
   noneReport,
   warnedAcceptReport,
 } from './fixtures/reports'
-import { renderStatement, type Section } from './render'
+import { code, renderStatement, text, type Section } from './render'
 
 const section = (report: ConsentAuditReport): Section => ({
   report,
@@ -99,7 +99,7 @@ describe('renderStatement', () => {
 
   it('lists what the policy does not allow on the verdict line', () => {
     expect(renderStatement([section(gpcReport())])).toContain(
-      '**Verdict: Does not pass.** Before consent the site attempted 1 hit, of which 1 was a cookieless ping, and set no tracking cookies. Not allowed by the policy: 1 Meta Pixel hit later in the visit; tracking cookie _fbp at the end of the visit.',
+      '**Verdict: Does not pass.** Before consent the site attempted 1 hit, of which 1 was a cookieless ping, and set no tracking cookies. Not allowed by the policy: 1 Meta Pixel hit later in the visit; tracking cookie \\_fbp at the end of the visit.',
     )
   })
 
@@ -145,7 +145,7 @@ describe('renderStatement', () => {
     )
     expect(late).toContain('Consent state Google Tag Manager saw:')
     expect(late).toContain(
-      '| ad_personalization denied, ad_storage denied, ad_user_data denied, analytics_storage denied | 1 (first: `scroll`) |',
+      '| ad\\_personalization denied, ad\\_storage denied, ad\\_user\\_data denied, analytics\\_storage denied | 1 (first: `scroll`) |',
     )
   })
 
@@ -192,5 +192,45 @@ describe('renderStatement', () => {
     const report = noneReport()
     report.evidence.cookies['before-consent']!.cookies[0]!.name = 'a|b`c'
     expect(renderStatement([section(report)])).toContain('| ``a\\|b`c`` | .shop.example.com |')
+  })
+
+  it('lets nothing the site controls add markdown or HTML to the statement', () => {
+    const report = acceptReport()
+    const session = report.session!
+    const event = session.events.find((e) => e.mismatches.length > 0)!
+    event.eventName = 'x``` **Verdict: Pass.** ```'
+    event.pageUrl = 'https://shop.example.com/<img src=x onerror=alert(1)>\n## Forged'
+    report.evidence.cookies['after-consent']!.pageUrl =
+      'https://shop.example.com/[link](https://evil.example)'
+    session.errors = ['<script>alert(1)</script>\n# Heading']
+    report.warnings = ['evidence: *bold* & <b>tag</b>']
+    const markdown = renderStatement([section(report)])
+    expect(markdown).toContain('event ```` x``` **Verdict: Pass.** ``` ```` on')
+    expect(markdown).toContain(
+      'https://shop.example.com/\\<img src=x onerror=alert(1)\\> ## Forged',
+    )
+    expect(markdown).toContain('https://shop.example.com/\\[link\\](https://evil.example)')
+    expect(markdown).toContain('- \\<script\\>alert(1)\\</script\\> # Heading')
+    expect(markdown).toContain('> Warning: evidence: \\*bold\\* &amp; \\<b\\>tag\\</b\\>')
+    expect(markdown).not.toMatch(/^## Forged/m)
+    expect(markdown).not.toMatch(/^# Heading/m)
+    expect(markdown).not.toContain('<script>')
+  })
+})
+
+describe('code and text', () => {
+  it('fences a code span longer than any backtick run in it', () => {
+    expect(code('plain')).toBe('`plain`')
+    expect(code('a`b')).toBe('``a`b``')
+    expect(code('a```b')).toBe('````a```b````')
+    expect(code('`edge`')).toBe('`` `edge` ``')
+    expect(code('two\nlines')).toBe('`two lines`')
+  })
+
+  it('escapes markdown and HTML in text and flattens line breaks', () => {
+    expect(text('a_b *c* [d](e) <f> & ~g~ `h` \\')).toBe(
+      'a\\_b \\*c\\* \\[d\\](e) \\<f\\> &amp; \\~g\\~ \\`h\\` \\\\',
+    )
+    expect(text('one\r\ntwo')).toBe('one two')
   })
 })

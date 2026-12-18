@@ -94,6 +94,11 @@ the statement is written and 2 when an argument or a report was refused.
   matching uses the constants in `src/phases.ts`, so reword a warning there and the test in
   `warnings.test.ts` will say whether it is still placed. The verdict line says "qualified by N
   warnings below" whenever the run has a warning.
+- The site under audit sets much of what a report holds: page addresses, event and cookie names,
+  error messages. So every such value goes through `text` (markdown and HTML escaped, line breaks
+  flattened) or `code` (a fence longer than any backtick run in the value) in `render.ts`, and a
+  hostile page cannot forge a heading, link, tag or verdict in the statement. The test "lets
+  nothing the site controls add markdown or HTML to the statement" pins this.
 - Tag Manager events after a run ended early get their own block, with their consent states,
   whenever there are any, even with no hits there.
 - GTM events are placed in phases by their own `at`, which the page's clock took. Hits are timed
