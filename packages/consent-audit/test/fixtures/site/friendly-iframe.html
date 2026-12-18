@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture with an ad in a friendly iframe</title>
+  </head>
+  <body>
+    <h1>Fixture with an ad in a friendly iframe</h1>
+    <button id="cta">Call to action</button>
+    <script>
+      // What ad tags commonly do while the page loads: add an iframe with no src, so it holds
+      // its initial about:blank document, and fill it with document.open, write and close.
+      var frame = document.createElement('iframe')
+      document.body.appendChild(frame)
+      frame.contentDocument.open()
+      frame.contentDocument.write('<button id="ad">Ad</button>')
+      frame.contentDocument.close()
+      // ?hostile: in the same task, listeners of the page that run ahead of the click monitor's
+      // and stop every press and click in the frame before the monitor can see them.
+      if (location.search.indexOf('hostile') !== -1) {
+        ;['pointerdown', 'click'].forEach(function (type) {
+          frame.contentWindow.addEventListener(
+            type,
+            function (e) {
+              e.stopImmediatePropagation()
+            },
+            true,
+          )
+        })
+      }
+    </script>
+  </body>
+</html>

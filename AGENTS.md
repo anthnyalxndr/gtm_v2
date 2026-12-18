@@ -1,6 +1,7 @@
 # AGENTS.md
 
 <!-- gh-task:start -->
+
 ## Task management
 
 Tasks are GitHub Issues. Leaves (tasks and bugs) live in this repo, flat, one PR to `main` each.
@@ -29,4 +30,19 @@ write and raw `gh issue view` / `gh issue list` for reads.
   becomes a task via `/task-refine`.
 - Skills: `/task-status`, `/task-add`, `/task-next`, `/task-refine`, `/task-plan`, `/task-triage`,
   `/task-autopilot`. Decisions live in `docs/decisions/`, not in issues.
+
 <!-- gh-task:end -->
+
+## Packages
+
+gtm-preview and consent-audit each have their own `AGENTS.md`; read it before changing that package.
+
+- `packages/gtm-model`: the shared Tag Manager model and catalog, types and data only.
+- `packages/gtm-client`: the authenticated, throttled Tag Manager API client.
+- `packages/gtm-apply`: the declarative apply tool and `gtm-apply` CLI.
+- `packages/gtm-recipes`: recipe libraries keyed by container type.
+- `packages/gtm-preview`: headless GTM preview sessions and the `gtm-preview` CLI. A neutral
+  recorder: nothing in it names consent or evidence.
+- `packages/consent-audit`: consent evidence and the `consent-audit` CLI. Drives gtm-preview
+  through its library entry and hooks on one consent path and writes a report and an evidence
+  bundle per phase. Everything that names consent or evidence lives here.

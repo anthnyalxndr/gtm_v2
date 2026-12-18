@@ -1,0 +1,49 @@
+{
+  "name": "@anthnyalxndr/consent-audit",
+  "version": "0.1.0",
+  "description": "Consent evidence for a site: drives a gtm-preview session down one consent path and writes a report with screenshots, cookie jars and a video for each phase.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "consent-audit": "./dist/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/lib.d.ts",
+      "import": "./dist/lib.js",
+      "default": "./dist/lib.js"
+    }
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsup src/index.ts src/lib.ts --format esm --clean --sourcemap --dts src/lib.ts",
+    "start": "node dist/index.js",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "browsers": "playwright install chromium",
+    "verify": "pnpm lint && pnpm typecheck && pnpm test",
+    "fixture": "PORT=4174 tsx test/fixtures/site/serve.ts"
+  },
+  "dependencies": {
+    "@anthnyalxndr/gtm-preview": "workspace:^",
+    "playwright": "^1.50.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.17.0",
+    "@types/node": "^22.10.2",
+    "eslint": "^9.17.0",
+    "eslint-config-prettier": "^9.1.0",
+    "tsup": "^8.3.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.19.0",
+    "vitest": "^3.0.5"
+  },
+  "license": "Apache-2.0"
+}

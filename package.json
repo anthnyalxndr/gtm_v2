@@ -2,7 +2,7 @@
   "name": "gtm-workspace",
   "private": true,
   "type": "module",
-  "description": "Workspace for the @anthnyalxndr GTM packages: gtm-model, gtm-client, gtm-apply, gtm-recipes and gtm-preview.",
+  "description": "Workspace for the @anthnyalxndr GTM packages: gtm-model, gtm-client, gtm-apply, gtm-recipes, gtm-preview and consent-audit.",
   "scripts": {
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
@@ -15,7 +15,8 @@
   },
   "lint-staged": {
     "*.ts": "prettier --write",
-    "packages/gtm-preview/**/*.{ts,mjs}": "pnpm --filter @anthnyalxndr/gtm-preview exec eslint --fix"
+    "packages/gtm-preview/**/*.{ts,mjs}": "pnpm --filter @anthnyalxndr/gtm-preview exec eslint --fix",
+    "packages/consent-audit/**/*.{ts,mjs}": "pnpm --filter @anthnyalxndr/consent-audit exec eslint --fix"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
