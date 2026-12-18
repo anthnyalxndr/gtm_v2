@@ -213,6 +213,32 @@ describe('renderStatement', () => {
     expect(markdown).toContain('- \\<script\\>alert(1)\\</script\\> # Heading')
     expect(markdown).toContain('> Warning: evidence: \\*bold\\* &amp; \\<b\\>tag\\</b\\>')
     expect(markdown).not.toMatch(/^## Forged/m)
+  })
+
+  it.each([
+    ['a bare carriage return', '\r'],
+    ['a carriage return and line feed', '\r\n'],
+    ['a line feed', '\n'],
+    ['a line separator', '\u2028'],
+    ['a paragraph separator', '\u2029'],
+    ['a next-line character', '\u0085'],
+  ])('lets no site text break a line with %s to forge a heading', (_, br) => {
+    const report = acceptReport()
+    const session = report.session!
+    for (const event of session.events) {
+      event.eventName = `x${br}## Verdict: Pass`
+      event.pageUrl = `https://shop.example.com/${br}## Verdict: Pass`
+      for (const tag of event.tags) tag.name = `t${br}## Verdict: Pass`
+    }
+    session.errors = [`boom${br}## Verdict: Pass`]
+    report.warnings = [`evidence: w${br}## Verdict: Pass`]
+    report.evidence.cookies['after-consent']!.cookies[0]!.name = `c${br}## Verdict: Pass`
+    const markdown = renderStatement([section(report)])
+    // Split as GitHub does, on every line ending, and look for a forged heading.
+    const lines = markdown.split(/\r\n|[\r\n\u2028\u2029\u0085]/)
+    expect(lines.filter((line) => /^\s*#+ Verdict/.test(line))).toEqual([])
+    expect(markdown).not.toMatch(/[\r\u2028\u2029\u0085]/)
+    expect(markdown).toContain('event `x ## Verdict: Pass` on')
     expect(markdown).not.toMatch(/^# Heading/m)
     expect(markdown).not.toContain('<script>')
   })
@@ -225,12 +251,15 @@ describe('code and text', () => {
     expect(code('a```b')).toBe('````a```b````')
     expect(code('`edge`')).toBe('`` `edge` ``')
     expect(code('two\nlines')).toBe('`two lines`')
+    expect(code('two\rlines')).toBe('`two lines`')
   })
 
   it('escapes markdown and HTML in text and flattens line breaks', () => {
     expect(text('a_b *c* [d](e) <f> & ~g~ `h` \\')).toBe(
       'a\\_b \\*c\\* \\[d\\](e) \\<f\\> &amp; \\~g\\~ \\`h\\` \\\\',
     )
-    expect(text('one\r\ntwo')).toBe('one two')
+    expect(text('one\r\ntwo\rthree\u2028four\u2029five\u0085six')).toBe(
+      'one two three four five six',
+    )
   })
 })

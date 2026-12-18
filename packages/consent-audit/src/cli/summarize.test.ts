@@ -98,10 +98,11 @@ describe('consent-audit summarize', () => {
     )
   })
 
-  it('refuses an --out that names a report in another case on a case-insensitive disk', async () => {
+  it('refuses an --out that names a report in another case on a case-insensitive disk', async (ctx) => {
     const { cwd, io, err, put } = await workspace()
     await put('a.json', declineReport())
-    if (!existsSync(join(cwd, 'A.json'))) return // a case-sensitive disk has two files here
+    // On a case-sensitive disk A.json is another file, so there is nothing to check.
+    if (!existsSync(join(cwd, 'A.json'))) ctx.skip()
     expect(await main(['summarize', 'a.json', '--out', 'A.json'], io)).toBe(2)
     expect(err.join('\n')).toContain('--out would overwrite the report a.json')
   })

@@ -95,10 +95,14 @@ the statement is written and 2 when an argument or a report was refused.
   `warnings.test.ts` will say whether it is still placed. The verdict line says "qualified by N
   warnings below" whenever the run has a warning.
 - The site under audit sets much of what a report holds: page addresses, event and cookie names,
-  error messages. So every such value goes through `text` (markdown and HTML escaped, line breaks
-  flattened) or `code` (a fence longer than any backtick run in the value) in `render.ts`, and a
-  hostile page cannot forge a heading, link, tag or verdict in the statement. The test "lets
-  nothing the site controls add markdown or HTML to the statement" pins this.
+  error messages. So every such value goes through `text` (markdown and HTML escaped) or `code` (a
+  fence longer than any backtick run in the value) in `render.ts`, and through `cell` in a table.
+  All three flatten every line ending through `flatten`: CR LF, a bare CR (GitHub ends a line
+  there), LF, U+2028, U+2029 and U+0085. So a hostile page cannot forge a heading, row, link, tag
+  or verdict in the statement. The tests "lets nothing the site controls add markdown or HTML to
+  the statement" and "lets no site text break a line with … to forge a heading" pin this.
+- Escaping cannot stop GitHub from turning a bare URL in site text into a link. That adds a
+  clickable address, never a heading or a verdict.
 - Tag Manager events after a run ended early get their own block, with their consent states,
   whenever there are any, even with no hits there.
 - GTM events are placed in phases by their own `at`, which the page's clock took. Hits are timed

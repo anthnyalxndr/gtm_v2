@@ -88,11 +88,22 @@ const DECISION: Record<string, string> = {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /**
+ * Every character CommonMark or GitHub may end a line at: CR LF, a bare CR, LF, and the Unicode
+ * line, paragraph and next-line separators.
+ */
+const LINE_BREAK = /\r\n|[\r\n\u2028\u2029\u0085]/g
+
+/** One line, whatever breaks the value held, so it can start no heading, row or list item. */
+export function flatten(value: string): string {
+  return value.replace(LINE_BREAK, ' ')
+}
+
+/**
  * A code span that no content can close early: its fence is one backtick longer than the longest
  * run of backticks in the value, and line breaks become spaces.
  */
 export function code(value: string): string {
-  const flat = value.replace(/\r?\n/g, ' ')
+  const flat = flatten(value)
   const longest = Math.max(0, ...(flat.match(/`+/g) ?? []).map((run) => run.length))
   const fence = '`'.repeat(longest + 1)
   const pad = flat.startsWith('`') || flat.endsWith('`') ? ' ' : ''
@@ -106,15 +117,14 @@ export function code(value: string): string {
  * to `cell`, which escapes them inside tables.
  */
 export function text(value: string): string {
-  return value
-    .replace(/\r?\n/g, ' ')
+  return flatten(value)
     .replace(/&/g, '&amp;')
     .replace(/[\\`*_[\]<>~]/g, (c) => `\\${c}`)
 }
 
 /** Text made safe for one table cell. */
 function cell(value: string): string {
-  return value.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')
+  return flatten(value).replace(/\|/g, '\\|')
 }
 
 function table(head: readonly string[], rows: readonly (readonly string[])[]): string[] {
