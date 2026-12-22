@@ -185,8 +185,20 @@ export function debugQueueInitScript(names: ChannelNames): string {
   let tail = 0;
   let nextSeq = 0;
   let connected = false;
-  // Items dropped because the queue was full, which the isolated world's check reports to Node.
+  // Items dropped, because the queue was full or because a push came with too little stack to queue
+  // it. The count goes to Node as an item of its own and in the answer to the isolated world's check.
   let dropped = 0;
+  // Entries made in advance, for a push that comes with too little stack to make one. Taking one
+  // calls nothing, so the push keeps its place in the queue; it is copied later, from a fresh stack.
+  const SPARES = 8;
+  // The time and URL of the last item the hook queued. A push that takes a spare entry has no stack
+  // to read the clock, so it gets these: the nearest earlier time the hook knows, which keeps
+  // capture times in order.
+  let lastAt = apply(now, Date, []);
+  let lastUrl = loc.href;
+  const spares = create(null);
+  let spareCount = 0;
+  while (spareCount < SPARES) spares[spareCount++] = create(null);
   // Whether a retry is pending, and when it was due. A page can cancel a timer of ours, so one that
   // is long overdue counts as gone and the next push arms another.
   let timer = false;
@@ -201,27 +213,40 @@ export function debugQueueInitScript(names: ChannelNames): string {
   };
   // Hand off what is waiting, in order, and stop at the first item not taken. A record that could
   // not be copied when it was pushed is copied here, from a fresh task, if this is one.
+  // Never runs inside itself: a getter of the page's that a copy runs can push, or dispatch an event
+  // that leads here, and a second drain under the first would skip an item.
+  let draining = false;
   const drain = (fresh) => {
-    while (head < tail) {
-      if (!connected) return false;
-      const e = queue[head];
-      if (!e.built) {
-        if (!fresh) return false;
-        let text;
-        try { text = build(e); } catch { text = fallback(e); }
-        e.text = text;
-        e.built = true;
-        e.raw = undefined;
+    if (draining) return false;
+    draining = true;
+    try {
+      if (fresh) {
+        while (spareCount < SPARES) spares[spareCount++] = create(null);
+        if (dropped > 0) note();
       }
-      if (e.text !== undefined) {
-        let taken = false;
-        try { taken = handOff(e.text, e.seq); } catch {}
-        if (!taken) return false;
+      while (head < tail) {
+        if (!connected) return false;
+        const e = queue[head];
+        if (!e.built) {
+          if (!fresh) return false;
+          let text;
+          try { text = build(e); } catch { try { text = fallback(e); } catch { return false; } }
+          e.text = text;
+          e.built = true;
+          e.raw = undefined;
+        }
+        if (e.text !== undefined) {
+          let taken = false;
+          try { taken = handOff(e.text, e.seq); } catch {}
+          if (!taken) return false;
+        }
+        queue[head] = undefined;
+        head++;
       }
-      queue[head] = undefined;
-      head++;
+      return true;
+    } finally {
+      draining = false;
     }
-    return true;
   };
   const tick = () => {
     timer = false;
@@ -247,9 +272,21 @@ export function debugQueueInitScript(names: ChannelNames): string {
   // even when a getter of the page's pushed another item while this one was being copied.
   const enqueue = (e) => {
     if (tail - head >= ${MAX_HELD}) { dropped++; return; }
+    if (dropped > 0) note();
     e.seq = nextSeq++;
     queue[tail++] = e;
     if (!drain(false)) schedule();
+  };
+  // Queue the count of dropped items as an item of its own, so it reaches Node even from a
+  // document that goes away before the next check. It waits until there is room for it.
+  const note = () => {
+    if (tail - head >= ${MAX_HELD}) return;
+    const n = create(null);
+    n.seq = nextSeq++;
+    n.built = true;
+    n.text = '{"kind":"dropped","value":{"count":' + dropped + '}}';
+    queue[tail++] = n;
+    dropped = 0;
   };
   const connect = () => {
     if (connected) return;
@@ -272,7 +309,9 @@ export function debugQueueInitScript(names: ChannelNames): string {
   });
   // A document that goes away hands off what it still holds first. Capture, and added before any
   // page script, so no listener of the page's runs before it on the window.
-  apply(listen, win, ['pagehide', () => { try { drain(true); } catch {} }, true]);
+  // A pagehide of the page's own making is ignored: \`isTrusted\` is the event's own and cannot be
+  // redefined.
+  apply(listen, win, ['pagehide', (ev) => { try { if (ev.isTrusted === true) drain(true); } catch {} }, true]);
   if (found) {
     connected = true;
     node.dispatchEvent(new Event(HELLO));
@@ -384,6 +423,7 @@ export function debugQueueInitScript(names: ChannelNames): string {
     return '{"kind":"dataLayer","value":' + json + '}';
   };
   // Queue an item with its number, time and URL, copied now if the stack allows and later if not.
+  // A push with so little stack left that even this fails takes a spare entry in the caller.
   const item = (kind, raw, pre) => {
     const e = create(null);
     e.seq = -1;
@@ -392,7 +432,10 @@ export function debugQueueInitScript(names: ChannelNames): string {
     e.pre = pre;
     e.at = apply(now, Date, []);
     e.url = loc.href;
+    lastAt = e.at;
+    lastUrl = e.url;
     e.built = false;
+    e.text = undefined;
     try {
       e.text = build(e);
       e.built = true;
@@ -410,11 +453,28 @@ export function debugQueueInitScript(names: ChannelNames): string {
         } catch {}
       }
     }
-    enqueue(e);
+    try {
+      enqueue(e);
+    } catch {
+      // Too little stack to call enqueue: queue it here, unless enqueue got that far.
+      if (e.seq === -1) {
+        if (tail - head < ${MAX_HELD}) { e.seq = nextSeq++; queue[tail++] = e; } else dropped++;
+      }
+    }
   };
 
   const record = (m) => {
-    try { item('record', m, false); } catch {}
+    try {
+      item('record', m, false);
+    } catch {
+      // No stack even to call item: take a spare entry, calling nothing.
+      if (spareCount > 0 && tail - head < ${MAX_HELD}) {
+        const e = spares[--spareCount];
+        e.seq = nextSeq++; e.kind = 'record'; e.raw = m; e.pre = false;
+        e.at = lastAt; e.url = lastUrl; e.built = false; e.text = undefined;
+        queue[tail++] = e;
+      } else dropped++;
+    }
     try {
       const data = m && m.messageType === 'CONTAINER_STARTING' ? m.data : undefined;
       const resume = data ? data.resume : undefined;
@@ -438,7 +498,16 @@ export function debugQueueInitScript(names: ChannelNames): string {
   defineProperty(win, QUEUE, { get: () => sink, set: () => {}, configurable: false });
 
   const pushed = (it, preexisting) => {
-    try { item('dataLayer', it, preexisting); } catch {}
+    try {
+      item('dataLayer', it, preexisting);
+    } catch {
+      if (spareCount > 0 && tail - head < ${MAX_HELD}) {
+        const e = spares[--spareCount];
+        e.seq = nextSeq++; e.kind = 'dataLayer'; e.raw = it; e.pre = preexisting;
+        e.at = lastAt; e.url = lastUrl; e.built = false; e.text = undefined;
+        queue[tail++] = e;
+      } else dropped++;
+    }
   };
   const wrap = (arr) => {
     if (!arr || (typeof arr !== 'object' && typeof arr !== 'function')) return arr;

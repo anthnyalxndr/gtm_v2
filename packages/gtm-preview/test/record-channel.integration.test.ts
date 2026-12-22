@@ -49,7 +49,7 @@ describe.skipIf(!enabled)('the record channel (needs Chromium from `pnpm browser
       expect(items.at(-1)).toMatchObject({ value: { key: { eventName: 'flood_9998' } } })
       expect(warnings).toEqual([
         expect.stringContaining("came through a channel set up after that frame's own scripts ran"),
-        `the page pushed more debug records and dataLayer pushes in a frame of ${site.baseUrl} than the tool could hold while they waited to be handed off, so some of them were dropped`,
+        `some debug records or dataLayer pushes in a frame of ${site.baseUrl} were dropped, because the page pushed more than the tool could hold while they waited to be handed off, or pushed them with almost no stack left`,
       ])
     } finally {
       await context.close()

@@ -235,6 +235,45 @@ describe.skipIf(!enabled)('a hostile page (needs Chromium from `pnpm browsers`)'
   )
 
   it.concurrent(
+    'keeps every record when a getter fires a pagehide of its own during a retried copy',
+    async () => {
+      const raw = await run('none', {
+        afterLoad: async (page) => {
+          await page.evaluate(async () => {
+            const queue = (
+              window as unknown as {
+                'google.tagmanager.debugui2.queue': { push: (r: unknown) => void }
+              }
+            )['google.tagmanager.debugui2.queue']
+            let calls = 0
+            queue.push({
+              messageType: 'EVENT_STARTED',
+              key: { eventName: 'outer' },
+              get extra() {
+                calls++
+                // Looks like a stack overflow, so the copy is tried again later.
+                if (calls === 1) throw Object.create(RangeError.prototype)
+                // During that retry, a pagehide of the page's own making.
+                if (calls === 2) window.dispatchEvent(new Event('pagehide'))
+                return 1
+              },
+            })
+            queue.push({ messageType: 'EVENT_STARTED', key: { eventName: 'next' } })
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            queue.push({ messageType: 'EVENT_STARTED', key: { eventName: 'later' } })
+          })
+        },
+      })
+      expect(eventNames(raw).filter((n) => ['outer', 'next', 'later'].includes(n))).toEqual([
+        'outer',
+        'next',
+        'later',
+      ])
+    },
+    60_000,
+  )
+
+  it.concurrent(
     'keeps records pushed close to the stack limit, in order and with their own capture time',
     async () => {
       // d is how many frames above the deepest one the push was made from. A push that threw in the
@@ -275,11 +314,13 @@ describe.skipIf(!enabled)('a hostile page (needs Chromium from `pnpm browsers`)'
       const lost = Object.entries(outcome)
         .filter(([d, o]) => o === 'pushed' && !arrived.includes(Number(d)))
         .map(([d]) => Number(d))
-      // What is left is a push made with so little stack that the hook cannot even queue it: at
-      // most the few deepest frames. Before the retry, dozens of pushes up to 40 frames up were lost.
-      expect(lost.filter((d) => d >= 3)).toEqual([])
+      // Every push that returned to the page arrives. One made with too little stack for the hook
+      // to queue it normally takes a spare entry. Before the retry, dozens up to 40 frames up were
+      // lost, and before the spare entries, the deepest one could be.
+      expect(lost).toEqual([])
       expect(arrived.length).toBeGreaterThan(290)
-      // The deepest push came first, and a retried one keeps its place and its time.
+      // The deepest push came first, and a retried or rescued one keeps its place, and a time no
+      // later than its own.
       expect(arrived).toEqual([...arrived].sort((a, b) => a - b))
       const times = deep.map((r) => r.capturedAt)
       expect(times).toEqual([...times].sort((a, b) => a - b))

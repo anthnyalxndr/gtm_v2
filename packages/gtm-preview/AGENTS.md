@@ -186,7 +186,13 @@ How a record reaches Node:
   stay those of the push, and Node drops only a number it has already seen. This covers a push
   made so deep in the stack that the binding call overflows it. A page can cancel the timers but
   not the microtask, and a timer long overdue is replaced at the next push. A document that goes
-  away hands off what it still holds on `pagehide`.
+  away hands off what it still holds on a `pagehide` the browser fired; one the page dispatches
+  itself is ignored. The hand-off never runs inside itself, so a getter of the page's that
+  dispatches events or pushes during a copy cannot make it skip an item.
+- A push with too little stack left for the hook to make a queue entry takes one of eight entries
+  made in advance, which calls nothing, and is copied later from a fresh stack. It gets the time
+  and URL of the item before it, the nearest earlier ones the hook knows, so capture times stay in
+  order.
 - A copy that fails for any reason but a stack overflow, such as a cycle, a BigInt or a getter
   that throws, keeps only the record's type at once, so it cannot hold up the queue.
 - A `CustomEvent` on `window` or `document`, even under a random name, would not be enough. Such
@@ -227,13 +233,19 @@ A hostile page can:
 - Write the in-page arrays `__gtmPreviewRecords` and `__gtmPreviewDataLayer`. `waitForEvent`, the
   step and the driver's, polls the first of them, so a page can end a `waitForEvent` with a record
   it wrote there. `waitForRecord` reads only what reached Node.
-- Lose a record by pushing it with almost no stack left. A push made in the last few frames before
-  the limit can overflow before the hook has even queued the item, and the record is gone with no
-  warning. `test/hostile-page.integration.test.ts` measures this: of about 300 pushes made from
-  each frame up from the limit, at most the deepest is lost. Before the retry, dozens were.
+- Keep a record out by pushing it with almost no stack left, so that the push itself throws in
+  the page. GTM's own build would see such a push fail too. A push that returns normally is kept.
+  `test/hostile-page.integration.test.ts` pushes from each of the 300 frames up from the limit
+  and requires that none of the pushes that returned is lost. In 13 runs of that probe, 10
+  headless and 3 headed, none was lost, and the 2 to 4 deepest pushes threw in the page. Before
+  the retry (f10848d) dozens were lost, and before the spare entries (e7e2fde) the deepest one
+  sometimes was. A page that makes more than eight such pushes before the hook gets a fresh stack
+  runs out of spare entries, and those pushes are dropped with the warning below.
 - Make the tool drop records by pushing more than 10,000 items while the two halves cannot pass
   them on, for example before they have met. The main world holds at most 10,000 and drops the
-  rest. The check reports how many were dropped, and `errors` then says that some were.
+  rest. It sends the count to Node as an item of its own once there is room, and in its answer to
+  each check, so it arrives even from a document that goes away first. `errors` then says that
+  some records or pushes in that frame were dropped.
 - Drop or alter the records of a frame that runs in another process. Chromium does that for a
   frame from another site in a headed run; the headless shell does not. Such a frame is a target
   of its own, and the isolated half reaches it only after its scripts may have run, so the page

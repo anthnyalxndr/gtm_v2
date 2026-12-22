@@ -204,7 +204,18 @@ describe('openRecordChannel', () => {
     ])
     await channel.check()
     expect(warnings).toEqual([
-      'the page pushed more debug records and dataLayer pushes in a frame of https://example.test than the tool could hold while they waited to be handed off, so some of them were dropped',
+      'some debug records or dataLayer pushes in a frame of https://example.test were dropped, because the page pushed more than the tool could hold while they waited to be handed off, or pushed them with almost no stack left',
+    ])
+  })
+
+  it('warns once when the page half says it dropped items, and passes the count on as nothing else', async () => {
+    const { items, warnings, call, world } = await open()
+    world(1, 'https://example.test')
+    call(`0\n${JSON.stringify({ kind: 'dropped', value: { count: 4 } })}`)
+    call(`1\n${JSON.stringify({ kind: 'dropped', value: { count: 2 } })}`)
+    expect(items).toEqual([])
+    expect(warnings).toEqual([
+      'some debug records or dataLayer pushes in a frame of https://example.test were dropped, because the page pushed more than the tool could hold while they waited to be handed off, or pushed them with almost no stack left',
     ])
   })
 
@@ -240,6 +251,13 @@ describe('parsePayload and parseItem', () => {
     })
     for (const payload of ['', '1', '\n{}', '-1\n{}', 'x\n{}', record('a').split('\n')[1]!]) {
       expect(parsePayload(payload)).toBeUndefined()
+    }
+    expect(parseItem('{"kind":"dropped","value":{"count":3}}')).toEqual({
+      kind: 'dropped',
+      count: 3,
+    })
+    for (const count of [0, -1, 1.5, '3', null]) {
+      expect(parseItem(JSON.stringify({ kind: 'dropped', value: { count } }))).toBeUndefined()
     }
     for (const text of [
       '',

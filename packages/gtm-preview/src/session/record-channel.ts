@@ -74,6 +74,15 @@ export async function openRecordChannel(
   events: RecordChannelEvents,
 ): Promise<RecordChannel> {
   const targetIds = new Set<string>()
+  // Frames already warned about for dropped items, so one frame gives one warning.
+  const dropWarned = new Set<string>()
+  const warnDropped = (where: string) => {
+    if (dropWarned.has(where)) return
+    dropWarned.add(where)
+    events.warn(
+      `some debug records or dataLayer pushes in ${where} were dropped, because the page pushed more than the tool could hold while they waited to be handed off, or pushed them with almost no stack left`,
+    )
+  }
   const targets: Target[] = []
   // Frames already warned about, so one late frame gives one warning.
   const warned = new Set<string>()
@@ -115,7 +124,8 @@ export async function openRecordChannel(
           )
         }
       }
-      events.item(parsed.item)
+      if (parsed.item.kind === 'dropped') warnDropped(frameName(origins.get(executionContextId)))
+      else events.item(parsed.item)
     })
     // Sent together; CDP runs a session's commands in order. Without the Page domain enabled the
     // script would not run in documents loaded later.
@@ -166,8 +176,6 @@ export async function openRecordChannel(
     }
   }
 
-  // Frames already warned about for dropped items, so one frame gives one warning.
-  const dropWarned = new Set<string>()
   /** Every frame, of every target, where a ping found no answer or items still held, by frame id. */
   const askAll = async () => {
     const broken = new Map<string, BrokenFrame>()
@@ -187,12 +195,7 @@ export async function openRecordChannel(
         if (!answer) broken.set(id, { main, where })
         else {
           if (answer.held > 0) broken.set(id, { main, where, held: answer.held })
-          if (answer.dropped > 0 && !dropWarned.has(where)) {
-            dropWarned.add(where)
-            events.warn(
-              `the page pushed more debug records and dataLayer pushes in ${where} than the tool could hold while they waited to be handed off, so some of them were dropped`,
-            )
-          }
+          if (answer.dropped > 0) warnDropped(where)
         }
         for (const child of node.childFrames ?? []) await walk(child, false)
       }
@@ -259,8 +262,11 @@ async function withinLimit<T, U>(ask: Promise<T>, otherwise: U): Promise<T | U> 
   }
 }
 
+/** What the isolated world passes on: a record, a push, or how many items the page's half dropped. */
+export type ChannelItem = EmittedItem | { kind: 'dropped'; count: number }
+
 /** An item as the isolated world passed it on, with its number, or undefined when it is not one. */
-export function parsePayload(payload: string): { seq: number; item: EmittedItem } | undefined {
+export function parsePayload(payload: string): { seq: number; item: ChannelItem } | undefined {
   const cut = payload.indexOf('\n')
   if (cut <= 0) return undefined
   const seq = Number(payload.slice(0, cut))
@@ -269,8 +275,8 @@ export function parsePayload(payload: string): { seq: number; item: EmittedItem 
   return item ? { seq, item } : undefined
 }
 
-/** An item's JSON, or undefined when it is not a record or a dataLayer push. */
-export function parseItem(text: string): EmittedItem | undefined {
+/** An item's JSON, or undefined when it is not a record, a dataLayer push or a count of drops. */
+export function parseItem(text: string): ChannelItem | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -280,6 +286,12 @@ export function parseItem(text: string): EmittedItem | undefined {
   if (typeof parsed !== 'object' || parsed === null) return undefined
   const { kind, value } = parsed as { kind?: unknown; value?: unknown }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  if (kind === 'dropped') {
+    const { count } = value as { count?: unknown }
+    return Number.isSafeInteger(count) && (count as number) > 0
+      ? { kind, count: count as number }
+      : undefined
+  }
   if (kind === 'record') return { kind, value: value as EmittedItem['value'] } as EmittedItem
   if (kind === 'dataLayer') return { kind, value: value as EmittedItem['value'] } as EmittedItem
   return undefined
