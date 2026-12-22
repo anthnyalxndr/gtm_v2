@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture whose child frame is touched before it loads</title>
+  </head>
+  <body>
+    <h1>Fixture whose child frame is touched before it loads</h1>
+    <script>
+      // A same-origin frame's initial about:blank is replaced by its real document in the same
+      // window when the page touches it first. `?trigger=` picks how: reading the frame's window
+      // right after inserting it, or opening two popups, which makes the browser driver touch it.
+      var trigger = new URLSearchParams(location.search).get('trigger')
+      var frame = document.createElement('iframe')
+      frame.id = 'child'
+      frame.src = '/frame-records.html'
+      document.body.appendChild(frame)
+      if (trigger === 'touch') {
+        void frame.contentWindow.document.title
+      }
+      if (trigger === 'popups') {
+        window.open('about:blank')
+        window.open('about:blank')
+      }
+    </script>
+  </body>
+</html>

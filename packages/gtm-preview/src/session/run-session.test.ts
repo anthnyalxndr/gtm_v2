@@ -18,6 +18,8 @@ const fake = vi.hoisted(() => ({
   unnamed: [] as string[],
   clickError: undefined as Error | undefined,
   newContextError: undefined as Error | undefined,
+  /** Whether the record channel's isolated world answers the check after load. */
+  channelLive: true,
 }))
 
 // Enough of Playwright for runSession, with no browser: `goto` asks for the containers the way
@@ -41,7 +43,7 @@ vi.mock('playwright', () => {
       }
     }
     return {
-      exposeBinding: async () => {},
+      on: () => {},
       addInitScript: async () => {},
       route: async (match: unknown, handler: Handler) => void routes.push([match, handler]),
       goto: async () => {
@@ -57,7 +59,32 @@ vi.mock('playwright', () => {
       waitForTimeout: async () => void fake.calls.push('settle'),
     }
   }
+  // The record channel's CDP session: its isolated world comes up in the main frame and answers
+  // the check after load.
+  const cdpSession = () => {
+    const handlers = new Map<string, (event: unknown) => void>()
+    return {
+      on: (event: string, handler: (event: unknown) => void) => void handlers.set(event, handler),
+      send: async (method: string, params?: { worldName?: string }) => {
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+          handlers.get('Runtime.executionContextCreated')?.({
+            context: {
+              id: 1,
+              name: params?.worldName,
+              origin: 'https://example.test',
+              auxData: { frameId: 'main' },
+            },
+          })
+        }
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
+        if (method === 'Runtime.evaluate')
+          return { result: { value: fake.channelLive ? '0 0' : null } }
+        return {}
+      },
+    }
+  }
   const context = {
+    newCDPSession: async () => cdpSession(),
     addInitScript: async (script: string) => void fake.calls.push(`init script ${script}`),
     newPage: async () => {
       fake.calls.push('new page')
@@ -121,6 +148,7 @@ beforeEach(() => {
   fake.late = []
   fake.unnamed = []
   fake.clickError = undefined
+  fake.channelLive = true
 })
 
 describe('runSession hooks', () => {
@@ -271,5 +299,18 @@ describe('a container rejected after the page loaded', () => {
     const raw = await runSession(scenario(), { afterLoad: requestLate })
     expect(raw.failedHook).toBeUndefined()
     expect(raw.errors).toContain('container GTM-BBBBBBB request returned HTTP 403')
+  })
+})
+
+describe('the record channel', () => {
+  it('warns when its two halves do not reach each other once the page has loaded and at the end', async () => {
+    fake.channelLive = false
+    const raw = await runSession(scenario())
+    expect(raw.errors).toEqual(
+      expect.arrayContaining([
+        "the tool's debug record channel was not working in the page after it loaded, so debug records from it may be missing",
+        "the tool's debug record channel was not working in the page when the session ended, so debug records from it may be missing",
+      ]),
+    )
   })
 })

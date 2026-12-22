@@ -31,7 +31,9 @@ How it works, in order:
    request to add `gtm_auth=<environment code>&gtm_preview=env-<n>&gtm_debug=x`. Google
    returns the debug build. Without the code it returns 403.
 2. An init script defines `window["google.tagmanager.debugui2.queue"]` before any page
-   script runs, so every record the build pushes lands in our recorder.
+   script runs, so every record the build pushes lands in our recorder. It hands each record to
+   a CDP isolated world, which passes it to Node. See "What a hostile page can do to the record
+   stream" below.
 3. The build runs immediately and emits, because the debug signal is only on the container
    request, not the page. If a page does carry a signal (a stale `__TAG_ASSISTANT` cookie),
    the build pushes `CONTAINER_STARTING` with a `data.resume` function and waits; the
@@ -146,6 +148,144 @@ sibling. Resolving codes through the Tag Manager API is still private to the CLI
 Hooks stay generic. This package records what GTM and the browser did, and a judgement about what
 a site should have done belongs in the package that calls it.
 
+## What a hostile page can do to the record stream
+
+The site under test is not trusted. A page can be written to defeat the tool, for example to make
+a consent update seem to come before the visitor chose. This section says what such a page can
+and cannot do to the records and pushes that reach Node. `test/hostile-page.integration.test.ts`
+pins each statement against `test/fixtures/site/hostile.html`.
+
+How a record reaches Node:
+
+- The main-world half is `debugQueueInitScript` in `src/session/debug-queue.ts`, added with
+  `page.addInitScript`, which runs it in every frame before the frame's own scripts. It has to be
+  in the page's world. GTM's debug build pushes to `window["google.tagmanager.debugui2.queue"]`
+  and the page pushes to `window.dataLayer`, and both are globals of that world.
+- The isolated-world half is `isolatedChannelScript`, installed by `openRecordChannel` in
+  `src/session/record-channel.ts` through a CDP session of its own: `Page.addScriptToEvaluateOnNewDocument`
+  with `worldName` and `runImmediately`, and `Runtime.addBinding` with `executionContextName`. The
+  world shares the DOM with the page and none of its JavaScript. Only that world can call the
+  binding. The world's name, the binding's name and the other names of the channel are random
+  for each session (`newChannelNames`), and appear in no report, export or log
+  (`test/no-leak.integration.test.ts`).
+- The two halves meet on a comment node before the page's first script runs. Whichever half runs
+  first puts the node in the document with a random marker, and the other takes it out at once.
+  From then on only the two halves hold the node. The main world writes each item into the node's
+  text and dispatches an event on it. An event on a node outside the document reaches only that
+  node's own listeners, and only the two halves can add them. Putting the node in the document can
+  run the other half at once, inside `appendChild`, so each half adds its listeners first.
+- A same-origin frame's initial about:blank can give way to the frame's real document in the same
+  window, for example when the parent reads the frame's `contentWindow` right after inserting it.
+  Neither half runs again then, and the node stays with the old document, where no listener
+  fires. So before each hand-off, and on each check, the node is adopted into the window's current
+  document. Adopting keeps its listeners and does not put it in the tree.
+- Every item carries a number, given when it is queued, after any getter of the page's that the
+  copy ran. The isolated world marks the node once its binding call has returned. An item that
+  was not taken is handed off again, first from a microtask and then from timers with a growing
+  delay up to a second, and the items after it wait behind it. The order and the capture time
+  stay those of the push, and Node drops only a number it has already seen. This covers a push
+  made so deep in the stack that the binding call overflows it. A page can cancel the timers but
+  not the microtask, and a timer long overdue is replaced at the next push. A document that goes
+  away hands off what it still holds on a `pagehide` the browser fired; one the page dispatches
+  itself is ignored. The hand-off never runs inside itself, so a getter of the page's that
+  dispatches events or pushes during a copy cannot make it skip an item.
+- A push with too little stack left for the hook to make a queue entry takes one of eight entries
+  made in advance, which calls nothing, and is copied later from a fresh stack. It gets the time
+  and URL of the last item the hook queued before it, the nearest earlier ones the hook knows, so
+  capture times stay in order. The error runs one way: such a record can look earlier than it was,
+  by any amount, and as if from an earlier URL, never later. See the exception under "A hostile
+  page cannot".
+- A copy that fails for any reason but a stack overflow, such as a cycle, a BigInt or a getter
+  that throws, keeps only the record's type at once, so it cannot hold up the queue.
+- A `CustomEvent` on `window` or `document`, even under a random name, would not be enough. Such
+  an event passes through objects the page can reach, so a capture listener the page added first
+  can stop it, and the page can dispatch one of its own.
+- `runSession` no longer calls `exposeBinding`, so Playwright puts no
+  `__playwright__binding__controller__` in the page.
+
+A hostile page cannot:
+
+- Call the channel's binding, learn its name or the world's, or replace it. A record forged
+  through Playwright's binding controller does not reach Node and does not end a `waitForRecord`,
+  and replacing the controller's `callBinding` drops nothing.
+- Drop or alter a record that reaches the queue by replacing builtins after the init script ran.
+  The queue's `push` cannot be replaced or deleted, and the queue global cannot be redefined. The
+  hook copies each record with references it took before the page's first script, reads only own
+  properties, and ignores `toJSON`. It sets `capturedAt`, `pageUrl` and `pageTitle` after the
+  record's own fields, so a record cannot choose its capture time or URL. One exception: a push
+  made within a few frames of the stack limit can take a spare entry, and then gets the time and
+  URL of the last item queued before it. Nothing bounds that gap, so the record can look earlier
+  than it was, never later. consent-audit could then place it in an earlier phase, and a
+  `waitForRecord` whose action began after that earlier time ignores it. A page can choose that
+  time: any earlier moment at which an item was queued, by pushing one then, queuing nothing else,
+  and then pushing that deep. It can never choose a later moment. The review of PR 101 could not
+  reach this path from a page in 5 runs. The script is strict,
+  so a getter of the page's that a copy calls cannot reach the hook's functions through `caller`.
+- Stop a record from reaching Node by breaking the in-page copy, for example by freezing
+  `__gtmPreviewRecords` or by putting a `get` field on `Object.prototype`. The hook hands each item
+  off before it writes the in-page copy, the copy may fail on its own, and its property
+  descriptors have no prototype.
+
+A hostile page can:
+
+- Forge any record by pushing it into the debug queue itself, for example
+  `window["google.tagmanager.debugui2.queue"].push({ messageType: "CONSENT_STATE", command: "update", ... })`.
+  The queue is a global of the page's world that GTM's own build must be able to push to, and
+  nothing tells the page's push from GTM's. Such a record is recorded like any other and ends a
+  `waitForRecord` that accepts it. A same-origin frame can push into its own queue the same way.
+  This holds for every record type, CONSENT_STATE updates included.
+- Change what GTM itself reports. GTM's debug build runs in the page's world, so the page can keep
+  it from loading or patch the builtins it calls, so that it builds other records or none. A
+  page can also send GTM real consent commands, which GTM then reports truthfully.
+- Forge or hide dataLayer pushes. Anything the page pushes is a real push. The page can replace
+  `dataLayer.push` or redefine `window.dataLayer`, so that later pushes skip the wrapper.
+- Write the in-page arrays `__gtmPreviewRecords` and `__gtmPreviewDataLayer`. `waitForEvent`, the
+  step and the driver's, polls the first of them, so a page can end a `waitForEvent` with a record
+  it wrote there. `waitForRecord` reads only what reached Node.
+- Keep a record out by pushing it with almost no stack left, so that the push itself throws in
+  the page. GTM's own build would see such a push fail too. A push that returns normally is kept.
+  `test/hostile-page.integration.test.ts` pushes from each of the 300 frames up from the limit
+  and requires that none of the pushes that returned is lost. In 13 runs of that probe, 10
+  headless and 3 headed, none was lost, and the 2 to 4 deepest pushes threw in the page. Before
+  the retry (f10848d) dozens were lost, and before the spare entries (e7e2fde) the deepest one
+  sometimes was. A page that makes more than eight such pushes before the hook gets a fresh stack
+  runs out of spare entries, and those pushes are dropped with the warning below.
+- Make a record arrive with only its type, and the tool's copy of a dataLayer push disappear, with
+  a getter that throws only when the tool copies the object. On GTM-WNX8FFXW, GTM keeps the page's
+  own pushed object inside its `DATA_LAYER` record, so GTM goes on working, but that record
+  arrives with only its type. The tool's dataLayer copy of that push is missing, with no warning,
+  and so is the copy of a consent update pushed with such a trap. GTM's `GTAG_COMMAND` and
+  `CONSENT_STATE` records hold GTM's own copies, so the consent data in them still arrives. The
+  tool behaved the same before this channel. A getter that throws an error dressed as a stack
+  overflow adds nothing to this: the copy is tried once more from a fresh stack, and then keeps
+  only the type like any other that throws.
+- Make the tool drop records by pushing more than 10,000 items while the two halves cannot pass
+  them on, for example before they have met. The main world holds at most 10,000 and drops the
+  rest. It sends the count to Node as an item of its own once there is room, and in its answer to
+  each check, so it arrives even from a document that goes away first. `errors` then says that
+  some records or pushes in that frame were dropped, naming the main frame "the page" as the other
+  channel warnings do.
+- Drop or alter the records of a frame that runs in another process. Chromium does that for a
+  frame from another site in a headed run; the headless shell does not. Such a frame is a target
+  of its own, and the isolated half reaches it only after its scripts may have run, so the page
+  may find the meeting node first. When a record comes through such a frame, the report warns
+  and names the frame's origin. A sandboxed frame has an opaque origin, and the warning names it
+  as a sandboxed frame with an opaque origin instead. Node decides which documents are late: a
+  document whose isolated world `runImmediately` made existed before the setup, and so does a
+  world whose creation Node never saw. It does not trust the document's own loading state, which
+  a page can reset with `document.open()`. A frame that keeps the isolated half from meeting the
+  main-world half loses its records with no warning.
+
+Popups the page opens get neither half of the channel, so records from a popup are not captured
+at all, and nothing warns about it.
+
+After the start URL loads, and again when the session ends, `runSession` asks every frame's
+isolated world whether the main-world half still answers it. Asking also hands off what a frame
+still holds, so items a busy page left waiting reach Node by then. The answer says how many items
+are still waiting and how many were dropped. `errors` names a frame that does not answer twice,
+200 ms apart, or that still holds items both times: the main frame as "the page", any other by
+its origin.
+
 ## Tech stack
 
 - TypeScript (strict), Node 22, pnpm workspace (`workspace:^` on `@anthnyalxndr/gtm-client`)
@@ -165,19 +305,19 @@ Run these from this directory. From the workspace root, prefix each with
 the workspace root, and the pre-commit hook runs the workspace's `pnpm verify`, which builds,
 typechecks, lints and tests every package including this one.
 
-| Task                       | Command                                                |
-| -------------------------- | ------------------------------------------------------ |
-| Chromium (one time)        | `pnpm browsers`                                        |
-| Run the CLI in dev         | `pnpm dev run scenarios/<name>.json --out report.json` |
-| Build                      | `pnpm build`                                           |
-| Run built CLI              | `pnpm start run scenarios/<name>.json`                 |
-| This package's checks      | `pnpm verify` (lint, typecheck, test)                  |
-| Tests                      | `pnpm test`                                            |
-| One test file              | `pnpm vitest run src/cli/parse-args.test.ts`           |
-| One test by name           | `pnpm vitest run -t "parses run with --out"`           |
-| Watch tests                | `pnpm test:watch`                                      |
-| Lint                       | `pnpm lint`                                            |
-| Typecheck                  | `pnpm typecheck`                                       |
+| Task                  | Command                                                |
+| --------------------- | ------------------------------------------------------ |
+| Chromium (one time)   | `pnpm browsers`                                        |
+| Run the CLI in dev    | `pnpm dev run scenarios/<name>.json --out report.json` |
+| Build                 | `pnpm build`                                           |
+| Run built CLI         | `pnpm start run scenarios/<name>.json`                 |
+| This package's checks | `pnpm verify` (lint, typecheck, test)                  |
+| Tests                 | `pnpm test`                                            |
+| One test file         | `pnpm vitest run src/cli/parse-args.test.ts`           |
+| One test by name      | `pnpm vitest run -t "parses run with --out"`           |
+| Watch tests           | `pnpm test:watch`                                      |
+| Lint                  | `pnpm lint`                                            |
+| Typecheck             | `pnpm typecheck`                                       |
 
 ## Architecture to keep as the code grows
 
@@ -185,9 +325,11 @@ typechecks, lints and tests every package including this one.
   container and environment, and either JSON steps or a `driver` module (default export
   `async (page, ctx) => {}`, usually pasted from the Playwright recorder). Drivers are executed
   code. Scenario files live under `scenarios/`.
-- **Records stream to Node as they happen.** The init script calls an exposed binding for
-  every debug record and dataLayer push, so nothing is lost on navigation. The in-page arrays
-  exist only for `waitForFunction` polling within one page.
+- **Records stream to Node as they happen.** Every debug record and dataLayer push goes from the
+  main-world init script to an isolated world and from there through a binding to Node, so
+  nothing is lost on navigation. Do not go back to Playwright's `exposeBinding` for this: it puts
+  a controller in the page's world that the page can call or replace. The in-page arrays exist
+  only for `waitForFunction` polling within one page.
 - **One `SessionReport` shape.** Ordered events, each with GTM's tag verdicts, observed hits,
   page URL, timestamp, and mismatches. JSON is the primary output. Any HTML or terminal view,
   and any export to another tool's format, is a renderer over that JSON.

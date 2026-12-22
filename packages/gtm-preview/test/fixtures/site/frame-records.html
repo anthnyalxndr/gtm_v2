@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture frame that writes a debug record</title>
+    <script>
+      // A same-origin child frame standing in for a container that runs inside an iframe.
+      var queue = window['google.tagmanager.debugui2.queue']
+      if (queue) {
+        queue.push({
+          messageType: 'EVENT_STARTED',
+          key: { publicId: 'GTM-FIXTURE', groupId: '9', eventId: 1, eventName: 'in_frame' },
+        })
+      }
+    </script>
+  </head>
+  <body>
+    <p>child frame</p>
+  </body>
+</html>
