@@ -196,6 +196,8 @@ export function debugQueueInitScript(names: ChannelNames): string {
   // capture times in order. The error runs one way only, and has no limit: such a record can look
   // any amount earlier than it was, and as if from an earlier URL, never later. A consumer can then
   // place it in an earlier phase, and waitForRecord can ignore it as captured before its action.
+  // A page can pick that time: any earlier moment at which an item was queued, by pushing one then,
+  // queuing nothing else, and then pushing that deep. It can never pick a later one.
   let lastAt = apply(now, Date, []);
   let lastUrl = loc.href;
   const spares = create(null);

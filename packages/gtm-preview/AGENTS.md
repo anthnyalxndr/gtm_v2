@@ -216,9 +216,10 @@ A hostile page cannot:
   made within a few frames of the stack limit can take a spare entry, and then gets the time and
   URL of the last item queued before it. Nothing bounds that gap, so the record can look earlier
   than it was, never later. consent-audit could then place it in an earlier phase, and a
-  `waitForRecord` whose action began after that earlier time ignores it. The page chooses only
-  whether to push that deep, not the time. The review of PR 101 could not reach this path from a
-  page in 5 runs. The script is strict,
+  `waitForRecord` whose action began after that earlier time ignores it. A page can choose that
+  time: any earlier moment at which an item was queued, by pushing one then, queuing nothing else,
+  and then pushing that deep. It can never choose a later moment. The review of PR 101 could not
+  reach this path from a page in 5 runs. The script is strict,
   so a getter of the page's that a copy calls cannot reach the hook's functions through `caller`.
 - Stop a record from reaching Node by breaking the in-page copy, for example by freezing
   `__gtmPreviewRecords` or by putting a `get` field on `Object.prototype`. The hook hands each item
