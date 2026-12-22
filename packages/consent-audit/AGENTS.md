@@ -290,10 +290,9 @@ phases captured before that."
   "warns when a click of the wait lands in a friendly iframe the page rewrote", "treats a friendly
   iframe that later loads a real URL like any other frame" and "warns when the page puts a
   listener ahead of the monitor in a friendly iframe" pin the rule.
-- Known limit: gtm-preview's own debug-record binding still goes through the main-world
-  controller. A hostile page could push a fake `CONSENT_STATE` update and make
-  `waitForConsentUpdate` resolve early, before the real update, so the consent driver and the
-  `after-consent` capture could run at a moment the page chose. gtm-preview issue #97 tracks it.
+- Known limit: a hostile page can still push a fake `CONSENT_STATE` update into GTM's debug queue
+  itself and end `waitForConsentUpdate` early. gtm-preview's AGENTS.md, "What a hostile page can
+  do to the record stream", says which records a page can forge or suppress.
 - The report warns unless the waits held exactly one trusted act. The wording is PR 90's, in
   `src/phases.ts`, and the tests pin it. No click: "The tool saw no click while the consent choice
   was being made, …". With no press left without a click, more than one click or a scripted one

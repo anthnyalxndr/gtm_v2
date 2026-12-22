@@ -8,12 +8,7 @@ import {
 import type { RunnableScenario } from '../scenario/schema'
 import type { RawSession } from '../report/parse-records'
 import type { Hit, HookName } from '../report/types'
-import {
-  EMIT_BINDING,
-  debugQueueInitScript,
-  type EmittedItem,
-  type RawDataLayerPush,
-} from './debug-queue'
+import { debugQueueInitScript, newChannelNames, type RawDataLayerPush } from './debug-queue'
 import { decideHit, parseHit } from './hit-policy'
 import {
   containerRequestId,
@@ -23,6 +18,7 @@ import {
   toGoogleTagDebugUrl,
 } from './preview-url'
 import { driverContext, loadDriver, runDriver, type DriverContext } from './driver'
+import { openRecordChannel, type RecordChannel } from './record-channel'
 import { RecordStream } from './record-stream'
 import { executeStep } from './steps'
 
@@ -172,12 +168,18 @@ export async function runSession(
     const page = await context.newPage()
     const ctx = driverContext(page, stream, log)
 
-    // Records stream to Node as they happen so a navigation cannot lose them.
-    await page.exposeBinding(EMIT_BINDING, (_source, item: EmittedItem) => {
-      if (item.kind === 'record') stream.push(item.value)
-      else dataLayer.push(item.value)
+    // Records stream to Node as they happen so a navigation cannot lose them. The page is not
+    // trusted: the hook in its world hands each record to an isolated world it cannot reach, and
+    // only that world can call the binding. Both halves are in place before the first navigation.
+    const names = newChannelNames()
+    await page.addInitScript(debugQueueInitScript(names))
+    const channel: RecordChannel = await openRecordChannel(context, page, names, {
+      item: (item) => {
+        if (item.kind === 'record') stream.push(item.value)
+        else dataLayer.push(item.value)
+      },
+      warn: (message) => errors.push(message),
     })
-    await page.addInitScript(debugQueueInitScript())
 
     // Nothing may reach Tag Assistant.
     await page.route(/https:\/\/www\.googletagmanager\.com\/debug\/(bootstrap|badge)/, (route) =>
@@ -272,6 +274,11 @@ export async function runSession(
     log(`opening ${scenario.startUrl}`)
     await page.goto(scenario.startUrl, { waitUntil: 'load' })
     startUrlLoaded = true
+    if (!(await channel.live())) {
+      errors.push(
+        "the tool's debug record channel was not in place in the page after it loaded, so debug records may be missing",
+      )
+    }
     // A rejected container request (wrong or rotated code) must fail before any step runs,
     // otherwise a waitForEvent timeout would mask it.
     await waitForContainerStatus()

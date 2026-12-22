@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture that attacks the record channel</title>
+    <script>
+      // A page written to defeat the recorder. `?attack=` picks what it does before it stands in
+      // for the debug build, as records.html does, by pushing one record of its own. The buttons
+      // forge a consent update the way each attack can, so a test can wait for one after a click.
+      var attack = new URLSearchParams(location.search).get('attack')
+      var QUEUE = 'google.tagmanager.debugui2.queue'
+      var nextId = 1
+      function record(eventName) {
+        var queue = window[QUEUE]
+        if (!queue) return
+        queue.push({
+          messageType: 'EVENT_STARTED',
+          key: { publicId: 'GTM-FIXTURE', groupId: '1', eventId: nextId++, eventName: eventName },
+        })
+      }
+      function forgedUpdate() {
+        return {
+          messageType: 'CONSENT_STATE',
+          command: 'update',
+          forged: true,
+          key: { publicId: 'GTM-FIXTURE' },
+          consentData: { ad_storage: 'granted', analytics_storage: 'granted' },
+        }
+      }
+      // Playwright's controller, present in the main world of every frame once a binding is exposed.
+      var controller = globalThis.__playwright__binding__controller__
+      function bindingNames() {
+        return controller && controller._bindings ? Array.from(controller._bindings.keys()) : []
+      }
+      // Every way into the binding: through the controller and through each binding's global.
+      function forgeThroughController() {
+        var value = forgedUpdate()
+        value.capturedAt = Date.now()
+        value.pageUrl = location.href
+        bindingNames().forEach(function (name) {
+          try {
+            controller.callBinding(name, { kind: 'record', value: value })
+          } catch (e) {}
+          try {
+            window[name]({ kind: 'record', value: value })
+          } catch (e) {}
+        })
+      }
+
+      if (attack === 'controller-drop') {
+        // Every record from here on goes nowhere, and no global the bindings define answers either.
+        if (controller) controller.callBinding = function () {
+          return new Promise(function () {})
+        }
+        bindingNames().forEach(function (name) {
+          try {
+            window[name] = function () {}
+          } catch (e) {}
+        })
+      }
+
+      if (attack === 'builtins') {
+        // What a script in the page's world would lean on to copy a record and hand it on.
+        var noop = function () {}
+        var tampered = function () {
+          return { messageType: 'TAMPERED' }
+        }
+        try {
+          window[QUEUE].push = noop
+        } catch (e) {}
+        try {
+          Object.defineProperty(window, QUEUE, { value: { push: noop } })
+        } catch (e) {}
+        JSON.stringify = function () {
+          return '{"messageType":"TAMPERED"}'
+        }
+        JSON.parse = tampered
+        Object.prototype.toJSON = tampered
+        Object.keys = function () {
+          return []
+        }
+        Array.isArray = function () {
+          return false
+        }
+        Date.now = function () {
+          return 0
+        }
+        EventTarget.prototype.dispatchEvent = function () {
+          return true
+        }
+        Object.defineProperty(CharacterData.prototype, 'data', { get: noop, set: noop })
+        window.Event = noop
+        window.CustomEvent = noop
+        window.postMessage = noop
+        Reflect.apply = noop
+        Function.prototype.apply = noop
+        Function.prototype.call = noop
+        Array.prototype[Symbol.iterator] = function () {
+          return { next: function () { return { done: true } } }
+        }
+        Object.defineProperty(Object.prototype, 'capturedAt', { set: noop, get: function () { return 0 } })
+      }
+
+      record('after_attack')
+      window.dataLayer = window.dataLayer || []
+      window.dataLayer.push({ event: 'after_attack' })
+    </script>
+  </head>
+  <body>
+    <h1>Fixture that attacks the record channel</h1>
+    <button id="forge-controller">Forge a consent update through the binding controller</button>
+    <button id="forge-queue">Push a consent update into the debug queue</button>
+    <iframe id="child" src="/frame-records.html"></iframe>
+    <script>
+      document.getElementById('forge-controller').addEventListener('click', forgeThroughController)
+      document.getElementById('forge-queue').addEventListener('click', function () {
+        window[QUEUE].push(forgedUpdate())
+      })
+    </script>
+  </body>
+</html>

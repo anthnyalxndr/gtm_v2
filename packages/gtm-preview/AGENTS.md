@@ -31,7 +31,9 @@ How it works, in order:
    request to add `gtm_auth=<environment code>&gtm_preview=env-<n>&gtm_debug=x`. Google
    returns the debug build. Without the code it returns 403.
 2. An init script defines `window["google.tagmanager.debugui2.queue"]` before any page
-   script runs, so every record the build pushes lands in our recorder.
+   script runs, so every record the build pushes lands in our recorder. It hands each record to
+   a CDP isolated world, which passes it to Node. See "What a hostile page can do to the record
+   stream" below.
 3. The build runs immediately and emits, because the debug signal is only on the container
    request, not the page. If a page does carry a signal (a stale `__TAG_ASSISTANT` cookie),
    the build pushes `CONTAINER_STARTING` with a `data.resume` function and waits; the
@@ -146,6 +148,75 @@ sibling. Resolving codes through the Tag Manager API is still private to the CLI
 Hooks stay generic. This package records what GTM and the browser did, and a judgement about what
 a site should have done belongs in the package that calls it.
 
+## What a hostile page can do to the record stream
+
+The site under test is not trusted. A page can be written to defeat the tool, for example to make
+a consent update seem to come before the visitor chose. This section says what such a page can
+and cannot do to the records and pushes that reach Node. `test/hostile-page.integration.test.ts`
+pins each statement against `test/fixtures/site/hostile.html`.
+
+How a record reaches Node:
+
+- The main-world half is `debugQueueInitScript` in `src/session/debug-queue.ts`, added with
+  `page.addInitScript`, which runs it in every frame before the frame's own scripts. It has to be
+  in the page's world. GTM's debug build pushes to `window["google.tagmanager.debugui2.queue"]`
+  and the page pushes to `window.dataLayer`, and both are globals of that world.
+- The isolated-world half is `isolatedChannelScript`, installed by `openRecordChannel` in
+  `src/session/record-channel.ts` through a CDP session of its own: `Page.addScriptToEvaluateOnNewDocument`
+  with `worldName` and `runImmediately`, and `Runtime.addBinding` with `executionContextName`. The
+  world shares the DOM with the page and none of its JavaScript. Only that world can call the
+  binding. The world's name, the binding's name and the other names of the channel are random
+  for each session (`newChannelNames`), and appear in no report, export or log
+  (`test/no-leak.integration.test.ts`).
+- The two halves meet on a comment node before the page's first script runs. Whichever half runs
+  first puts the node in the document with a random marker, and the other takes it out at once.
+  From then on only the two halves hold the node. The main world writes each item into the node's
+  text and dispatches an event on it. An event on a node outside the document reaches only that
+  node's own listeners, and only the two halves can add them.
+- A `CustomEvent` on `window` or `document`, even under a random name, would not be enough. Such
+  an event passes through objects the page can reach, so a capture listener the page added first
+  can stop it, and the page can dispatch one of its own.
+- `runSession` no longer calls `exposeBinding`, so Playwright puts no
+  `__playwright__binding__controller__` in the page.
+
+A hostile page cannot:
+
+- Call the channel's binding, learn its name or the world's, or replace it. A record forged
+  through Playwright's binding controller does not reach Node and does not end a `waitForRecord`,
+  and replacing the controller's `callBinding` drops nothing.
+- Drop or alter a record that reaches the queue by replacing builtins after the init script ran.
+  The queue's `push` cannot be replaced or deleted, and the queue global cannot be redefined. The
+  hook copies each record with references it took before the page's first script, reads only own
+  properties, and ignores `toJSON`. It sets `capturedAt`, `pageUrl` and `pageTitle` after the
+  record's own fields, so a record cannot choose its capture time or URL. The script is strict,
+  so a getter of the page's that a copy calls cannot reach the hook's functions through `caller`.
+
+A hostile page can:
+
+- Forge any record by pushing it into the debug queue itself, for example
+  `window["google.tagmanager.debugui2.queue"].push({ messageType: "CONSENT_STATE", command: "update", ... })`.
+  The queue is a global of the page's world that GTM's own build must be able to push to, and
+  nothing tells the page's push from GTM's. Such a record is recorded like any other and ends a
+  `waitForRecord` that accepts it. A same-origin frame can push into its own queue the same way.
+  This holds for every record type, CONSENT_STATE updates included.
+- Change what GTM itself reports. GTM's debug build runs in the page's world, so the page can keep
+  it from loading or patch the builtins it calls, so that it builds other records or none. A
+  page can also send GTM real consent commands, which GTM then reports truthfully.
+- Forge or hide dataLayer pushes. Anything the page pushes is a real push. The page can replace
+  `dataLayer.push` or redefine `window.dataLayer`, so that later pushes skip the wrapper.
+- Write the in-page arrays `__gtmPreviewRecords` and `__gtmPreviewDataLayer`. `waitForEvent`, the
+  step and the driver's, polls the first of them, so a page can end a `waitForEvent` with a record
+  it wrote there. `waitForRecord` reads only what reached Node.
+- Drop or alter the records of a frame that runs in another process. Chromium does that for a
+  frame from another site in a headed run; the headless shell does not. Such a frame is a target
+  of its own, and the isolated half reaches it only after its scripts may have run, so the page
+  may find the meeting node first. When a record comes through such a frame, the report warns
+  and names the frame's origin. A frame that keeps the isolated half from meeting the main-world
+  half loses its records with no warning.
+
+After the start URL loads, `runSession` asks the isolated world of the main frame whether it met
+the main-world half. If not, `errors` says the channel was not in place.
+
 ## Tech stack
 
 - TypeScript (strict), Node 22, pnpm workspace (`workspace:^` on `@anthnyalxndr/gtm-client`)
@@ -185,9 +256,11 @@ typechecks, lints and tests every package including this one.
   container and environment, and either JSON steps or a `driver` module (default export
   `async (page, ctx) => {}`, usually pasted from the Playwright recorder). Drivers are executed
   code. Scenario files live under `scenarios/`.
-- **Records stream to Node as they happen.** The init script calls an exposed binding for
-  every debug record and dataLayer push, so nothing is lost on navigation. The in-page arrays
-  exist only for `waitForFunction` polling within one page.
+- **Records stream to Node as they happen.** Every debug record and dataLayer push goes from the
+  main-world init script to an isolated world and from there through a binding to Node, so
+  nothing is lost on navigation. Do not go back to Playwright's `exposeBinding` for this: it puts
+  a controller in the page's world that the page can call or replace. The in-page arrays exist
+  only for `waitForFunction` polling within one page.
 - **One `SessionReport` shape.** Ordered events, each with GTM's tag verdicts, observed hits,
   page URL, timestamp, and mismatches. JSON is the primary output. Any HTML or terminal view,
   and any export to another tool's format, is a renderer over that JSON.
