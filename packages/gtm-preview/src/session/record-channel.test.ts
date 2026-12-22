@@ -94,6 +94,7 @@ describe('openRecordChannel', () => {
       'Runtime.enable',
       'Runtime.addBinding',
       'Page.addScriptToEvaluateOnNewDocument',
+      'Page.getFrameTree',
     ])
     expect(session.sent[2]!.params).toEqual({
       name: names.binding,
@@ -204,7 +205,7 @@ describe('openRecordChannel', () => {
     ])
     await channel.check()
     expect(warnings).toEqual([
-      'some debug records or dataLayer pushes in a frame of https://example.test were dropped, because the page pushed more than the tool could hold while they waited to be handed off, or pushed them with almost no stack left',
+      'some debug records or dataLayer pushes in the page were dropped, because the page pushed more than the tool could hold while they waited to be handed off, or pushed them with almost no stack left',
     ])
   })
 
@@ -213,9 +214,13 @@ describe('openRecordChannel', () => {
     world(1, 'https://example.test')
     call(`0\n${JSON.stringify({ kind: 'dropped', value: { count: 4 } })}`)
     call(`1\n${JSON.stringify({ kind: 'dropped', value: { count: 2 } })}`)
+    // Any other frame is named by its origin.
+    world(2, 'https://ads.example', 'child')
+    call(`0\n${JSON.stringify({ kind: 'dropped', value: { count: 1 } })}`, 2)
     expect(items).toEqual([])
     expect(warnings).toEqual([
-      'some debug records or dataLayer pushes in a frame of https://example.test were dropped, because the page pushed more than the tool could hold while they waited to be handed off, or pushed them with almost no stack left',
+      'some debug records or dataLayer pushes in the page were dropped, because the page pushed more than the tool could hold while they waited to be handed off, or pushed them with almost no stack left',
+      'some debug records or dataLayer pushes in a frame of https://ads.example were dropped, because the page pushed more than the tool could hold while they waited to be handed off, or pushed them with almost no stack left',
     ])
   })
 

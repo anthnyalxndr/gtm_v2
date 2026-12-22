@@ -191,8 +191,10 @@ How a record reaches Node:
   dispatches events or pushes during a copy cannot make it skip an item.
 - A push with too little stack left for the hook to make a queue entry takes one of eight entries
   made in advance, which calls nothing, and is copied later from a fresh stack. It gets the time
-  and URL of the item before it, the nearest earlier ones the hook knows, so capture times stay in
-  order.
+  and URL of the last item the hook queued before it, the nearest earlier ones the hook knows, so
+  capture times stay in order. The error runs one way: such a record can look earlier than it was,
+  by any amount, and as if from an earlier URL, never later. See the exception under "A hostile
+  page cannot".
 - A copy that fails for any reason but a stack overflow, such as a cycle, a BigInt or a getter
   that throws, keeps only the record's type at once, so it cannot hold up the queue.
 - A `CustomEvent` on `window` or `document`, even under a random name, would not be enough. Such
@@ -210,7 +212,13 @@ A hostile page cannot:
   The queue's `push` cannot be replaced or deleted, and the queue global cannot be redefined. The
   hook copies each record with references it took before the page's first script, reads only own
   properties, and ignores `toJSON`. It sets `capturedAt`, `pageUrl` and `pageTitle` after the
-  record's own fields, so a record cannot choose its capture time or URL. The script is strict,
+  record's own fields, so a record cannot choose its capture time or URL. One exception: a push
+  made within a few frames of the stack limit can take a spare entry, and then gets the time and
+  URL of the last item queued before it. Nothing bounds that gap, so the record can look earlier
+  than it was, never later. consent-audit could then place it in an earlier phase, and a
+  `waitForRecord` whose action began after that earlier time ignores it. The page chooses only
+  whether to push that deep, not the time. The review of PR 101 could not reach this path from a
+  page in 5 runs. The script is strict,
   so a getter of the page's that a copy calls cannot reach the hook's functions through `caller`.
 - Stop a record from reaching Node by breaking the in-page copy, for example by freezing
   `__gtmPreviewRecords` or by putting a `get` field on `Object.prototype`. The hook hands each item
@@ -241,11 +249,21 @@ A hostile page can:
   the retry (f10848d) dozens were lost, and before the spare entries (e7e2fde) the deepest one
   sometimes was. A page that makes more than eight such pushes before the hook gets a fresh stack
   runs out of spare entries, and those pushes are dropped with the warning below.
+- Make a record arrive with only its type, and the tool's copy of a dataLayer push disappear, with
+  a getter that throws only when the tool copies the object. On GTM-WNX8FFXW, GTM keeps the page's
+  own pushed object inside its `DATA_LAYER` record, so GTM goes on working, but that record
+  arrives with only its type. The tool's dataLayer copy of that push is missing, with no warning,
+  and so is the copy of a consent update pushed with such a trap. GTM's `GTAG_COMMAND` and
+  `CONSENT_STATE` records hold GTM's own copies, so the consent data in them still arrives. The
+  tool behaved the same before this channel. A getter that throws an error dressed as a stack
+  overflow adds nothing to this: the copy is tried once more from a fresh stack, and then keeps
+  only the type like any other that throws.
 - Make the tool drop records by pushing more than 10,000 items while the two halves cannot pass
   them on, for example before they have met. The main world holds at most 10,000 and drops the
   rest. It sends the count to Node as an item of its own once there is room, and in its answer to
   each check, so it arrives even from a document that goes away first. `errors` then says that
-  some records or pushes in that frame were dropped.
+  some records or pushes in that frame were dropped, naming the main frame "the page" as the other
+  channel warnings do.
 - Drop or alter the records of a frame that runs in another process. Chromium does that for a
   frame from another site in a headed run; the headless shell does not. Such a frame is a target
   of its own, and the isolated half reaches it only after its scripts may have run, so the page

@@ -76,7 +76,10 @@ export async function openRecordChannel(
   const targetIds = new Set<string>()
   // Frames already warned about for dropped items, so one frame gives one warning.
   const dropWarned = new Set<string>()
-  const warnDropped = (where: string) => {
+  // The page's main frame keeps its id across navigations, and the warnings call it "the page".
+  let mainFrameId: string | undefined
+  const warnDropped = (main: boolean, origin: string | undefined) => {
+    const where = main ? 'the page' : frameName(origin)
     if (dropWarned.has(where)) return
     dropWarned.add(where)
     events.warn(
@@ -88,9 +91,10 @@ export async function openRecordChannel(
   const warned = new Set<string>()
 
   /** Install the isolated half in one target and pass on what it sends. */
-  const install = async (session: CDPSession): Promise<Target> => {
+  const install = async (session: CDPSession, isPage = false): Promise<Target> => {
     const worlds = new Map<string, { id: number; origin: string }>()
     const origins = new Map<number, string>()
+    const frameOf = new Map<number, string>()
     // The item numbers each context passed on. An item the main world handed off again, because
     // it did not see that Node had it, comes with the same number and is dropped.
     const seen = new Map<number, Set<number>>()
@@ -105,6 +109,7 @@ export async function openRecordChannel(
       if (created.name !== names.world || !aux?.frameId) return
       worlds.set(aux.frameId, { id: created.id, origin: created.origin })
       origins.set(created.id, created.origin)
+      frameOf.set(created.id, aux.frameId)
       if (installing) late.add(created.id)
     })
     session.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
@@ -124,8 +129,10 @@ export async function openRecordChannel(
           )
         }
       }
-      if (parsed.item.kind === 'dropped') warnDropped(frameName(origins.get(executionContextId)))
-      else events.item(parsed.item)
+      if (parsed.item.kind === 'dropped') {
+        const main = isPage && frameOf.get(executionContextId) === mainFrameId
+        warnDropped(main, origins.get(executionContextId))
+      } else events.item(parsed.item)
     })
     // Sent together; CDP runs a session's commands in order. Without the Page domain enabled the
     // script would not run in documents loaded later.
@@ -164,7 +171,15 @@ export async function openRecordChannel(
   page.on('frameattached', onFrame)
   page.on('framenavigated', onFrame)
 
-  await install(await context.newCDPSession(page))
+  const pageTarget = await install(await context.newCDPSession(page), true)
+  try {
+    const { frameTree } = (await pageTarget.session.send('Page.getFrameTree')) as {
+      frameTree: FrameTree
+    }
+    mainFrameId = frameTree.frame.id
+  } catch {
+    // Without it, the main frame is named by its origin like any other.
+  }
 
   /** The frame tree of one target, or undefined when the target is gone. */
   const treeOf = async (target: Target): Promise<FrameTree | undefined> => {
@@ -195,7 +210,7 @@ export async function openRecordChannel(
         if (!answer) broken.set(id, { main, where })
         else {
           if (answer.held > 0) broken.set(id, { main, where, held: answer.held })
-          if (answer.dropped > 0) warnDropped(where)
+          if (answer.dropped > 0) warnDropped(main, world?.origin ?? node.frame.securityOrigin)
         }
         for (const child of node.childFrames ?? []) await walk(child, false)
       }

@@ -193,7 +193,9 @@ export function debugQueueInitScript(names: ChannelNames): string {
   const SPARES = 8;
   // The time and URL of the last item the hook queued. A push that takes a spare entry has no stack
   // to read the clock, so it gets these: the nearest earlier time the hook knows, which keeps
-  // capture times in order.
+  // capture times in order. The error runs one way only, and has no limit: such a record can look
+  // any amount earlier than it was, and as if from an earlier URL, never later. A consumer can then
+  // place it in an earlier phase, and waitForRecord can ignore it as captured before its action.
   let lastAt = apply(now, Date, []);
   let lastUrl = loc.href;
   const spares = create(null);
@@ -467,7 +469,8 @@ export function debugQueueInitScript(names: ChannelNames): string {
     try {
       item('record', m, false);
     } catch {
-      // No stack even to call item: take a spare entry, calling nothing.
+      // No stack even to call item: take a spare entry, calling nothing. Its time and URL are those
+      // of the last item queued before it, so it can look earlier than it was, never later.
       if (spareCount > 0 && tail - head < ${MAX_HELD}) {
         const e = spares[--spareCount];
         e.seq = nextSeq++; e.kind = 'record'; e.raw = m; e.pre = false;
@@ -501,6 +504,7 @@ export function debugQueueInitScript(names: ChannelNames): string {
     try {
       item('dataLayer', it, preexisting);
     } catch {
+      // As in record: a spare entry, with the time and URL of the last item queued before it.
       if (spareCount > 0 && tail - head < ${MAX_HELD}) {
         const e = spares[--spareCount];
         e.seq = nextSeq++; e.kind = 'dataLayer'; e.raw = it; e.pre = preexisting;
