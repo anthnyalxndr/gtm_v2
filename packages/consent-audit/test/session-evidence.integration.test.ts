@@ -383,6 +383,28 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     ])
   })
 
+  it('still reports a click on a form whose inputs replace its DOM methods', async () => {
+    // `form.closest` is the input named "closest" here, even in the monitor's world. Looking for a
+    // label must not throw and lose the click. The press alone would read as one act with no
+    // warning, so this asks the monitor itself what it reported.
+    const own = await browser.newContext()
+    const target = await own.newPage()
+    const seen: string[] = []
+    await startMonitor(await own.newCDPSession(target), {
+      click: (trusted, _doc, kind) => void seen.push(kind ?? (trusted ? 'trusted' : 'scripted')),
+      lost() {},
+    })
+    await target.goto(site.baseUrl + '/labels.html')
+    // The mouse, not page.click: Playwright's own check of the target calls `closest` too.
+    const box = (await target.locator('#clobbered').boundingBox())!
+    await target.mouse.click(box.x + 4, box.y + 4)
+    await expect.poll(() => seen).toEqual(['pointerdown', 'trusted'])
+    expect(await target.evaluate(() => (window as unknown as { clicks: string[] }).clicks)).toEqual(
+      ['clobbered'],
+    )
+    await own.close()
+  })
+
   it('counts a script that clicks a label once as one scripted click', async () => {
     await page.goto(site.baseUrl + '/labels.html')
     await evidence.capture('before-consent', page)

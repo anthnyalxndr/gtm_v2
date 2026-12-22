@@ -205,6 +205,12 @@ phases captured before that."
   The tests "counts one click on … as one act, with no warning", "still counts a second, real
   click after one on …" and "counts two clicks on the same label as two acts" pin this, on the
   fixture page `labels.html`.
+- The monitor reads no DOM method or property through an element of the page. Named inputs of a
+  form replace the form's own (`<input name="closest">` makes `form.closest` that input) in every
+  world, the monitor's too. So it calls `Element.prototype.closest`, `Node.prototype.contains` and
+  the `HTMLLabelElement.prototype.control` getter directly, and a lookup that still throws counts
+  as no label, so the click is reported. The test "still reports a click on a form whose inputs
+  replace its DOM methods" pins this.
 - A consent wait should hold only the choice click. A driver that needs to open a settings panel
   first makes that click before `waitForConsentUpdate`, as `scenarios/flows/consent/README.md`
   says.
