@@ -9,7 +9,7 @@ import {
 import type { Page } from 'playwright'
 import { consentOf, contextOptionsFor, initScriptsFor } from './consent'
 import { consentDriverContext, loadConsentDriver, runConsentDriver } from './driver'
-import { LIVE_TIMEOUT_WARNING, labelHits } from './phases'
+import { LIVE_TIMEOUT_WARNING, checkBeforeDriver, labelHits } from './phases'
 import { redactCodes, redactValue, unsafeCodeReason } from './redact'
 import { MONITOR_MISSING, startSessionEvidence, type CapturedEvidence } from './session-evidence'
 import { isoWithOffset } from './time'
@@ -85,7 +85,7 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
   let afterLoadDone = false
   // The click monitor was not running when the consent driver was about to click.
   let monitorMissing = false
-  // The browser did not answer whether it was, so it was counted as not running.
+  // The browser answered neither question whether it was, so it was counted as not running.
   let monitorTimedOut = false
   let beforeCloseStarted = false
   let raw: RawSession | undefined
@@ -105,9 +105,9 @@ export async function runAudit(opts: AuditOptions): Promise<ConsentAuditReport> 
         if (consentDriver && driverPath) {
           // The monitor is set up as the page opens, while gtm-preview already navigates. Only
           // the choice needs it, so it is checked here, before the driver clicks anything.
-          // Asked twice, as after a wait, so one long task of the page does not end the run.
-          let answer = await evidence.monitorLive(page)
-          if (answer !== 'live') answer = await evidence.monitorLive(page)
+          // Asked twice, as after a wait, so one long task of the page does not end the run. It
+          // says the browser did not answer only when neither question got an answer.
+          const answer = await checkBeforeDriver(() => evidence.monitorLive(page))
           if (answer !== 'live') {
             monitorMissing = true
             monitorTimedOut = answer === 'timed-out'

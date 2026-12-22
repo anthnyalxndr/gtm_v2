@@ -317,6 +317,87 @@ describe.skipIf(!enabled)('session evidence (needs Chromium from `pnpm browsers`
     expect((await evidence.finish()).warnings).toEqual([])
   })
 
+  // A click on a label makes the browser click the label's control as well, so the page receives
+  // two trusted clicks with detail 1 for one act of the visitor.
+  const labels = [
+    { label: '#wrapped-text', control: '#statistics', what: 'a label that wraps a checkbox' },
+    { label: '#radio-label', control: '#marketing-off', what: 'a label for a radio' },
+    { label: '#shadow-label', control: '#shadow-box', what: 'a label in a shadow root' },
+  ]
+  const pageClicks = () => page.evaluate(() => (window as unknown as { clicks: string[] }).clicks)
+
+  it.each(labels)('counts one click on $what as one act, with no warning', async (c) => {
+    await page.goto(site.baseUrl + '/labels.html')
+    await evidence.capture('before-consent', page)
+    let landed = 0
+    await evidence.watchChoice(async () => {
+      const before = Date.now()
+      await page.click(c.label)
+      await tick()
+      landed = before
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    // The page received the label's click and the copy on its control, and the control changed.
+    expect(await pageClicks()).toHaveLength(2)
+    expect((await pageClicks())[1]).toBe(c.control.slice(1))
+    expect(await page.isChecked(c.control)).toBe(true)
+    const { phases, warnings } = await evidence.finish()
+    expect(warnings).toEqual([])
+    expect(phases[0]!.until).toBeGreaterThanOrEqual(landed)
+  })
+
+  it.each(labels)('still counts a second, real click after one on $what', async (c) => {
+    await page.goto(site.baseUrl + '/labels.html')
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click(c.label)
+      await tick()
+      await page.click(c.control)
+      await tick()
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect(await pageClicks()).toHaveLength(3)
+    expect((await evidence.finish()).warnings).toEqual([
+      expect.stringMatching(
+        /^evidence: The tool saw 2 clicks while the consent choice was being made \(2 ordinary, 0 made by a script\) and cannot tell for certain which click/,
+      ),
+    ])
+  })
+
+  it('counts two clicks on the same label as two acts', async () => {
+    await page.goto(site.baseUrl + '/labels.html')
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.click('#radio-label')
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      await page.click('#radio-label')
+      await tick()
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect(await pageClicks()).toHaveLength(4)
+    expect((await evidence.finish()).warnings).toEqual([
+      expect.stringMatching(/saw 2 clicks .*\(2 ordinary, 0 made by a script\)/),
+    ])
+  })
+
+  it('counts a script that clicks a label once as one scripted click', async () => {
+    await page.goto(site.baseUrl + '/labels.html')
+    await evidence.capture('before-consent', page)
+    await evidence.watchChoice(async () => {
+      await page.evaluate(() => document.querySelector<HTMLElement>('#radio-label')!.click())
+      await tick()
+    }, page)
+    evidence.consentDriverDone()
+    await evidence.capture('after-consent', page)
+    expect(await pageClicks()).toHaveLength(2)
+    expect((await evidence.finish()).warnings).toEqual([
+      expect.stringMatching(/saw 1 click .*\(0 ordinary, 1 made by a script\)/),
+    ])
+  })
+
   it('warns when an ordinary click opens the settings and a scripted one makes the choice', async () => {
     await setBody('<button id="settings">Settings</button><button id="allow">Allow</button>')
     await evidence.capture('before-consent', page)

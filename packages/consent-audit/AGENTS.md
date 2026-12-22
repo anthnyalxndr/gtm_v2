@@ -192,6 +192,19 @@ phases captured before that."
   pointerdown, though no click follows", "takes a banner that acts on pointerdown alone for the
   choice, with no warning", "does not let a key press after a pointerdown choice pass for its
   click" and "does not count a press of another mouse button as a choice" pin this.
+- A click on a label makes the browser click the label's control as well, in the same task: a
+  checkbox the label wraps, or the control its `for` names. The page then receives two trusted
+  clicks with detail 1 for one act of the visitor. The monitor reports the label's click and not
+  the copy. It knows the copy by its target, the control that `label.control` names (the label is
+  found from `composedPath()[0]`, so open shadow roots count), and by the same trust, detail,
+  screen position and time stamp as the label's click, which the browser copies and no later
+  click can share. It forgets the label's click when the task ends. So one click on such a label
+  gives no warning, and a later real click on the control, or a second click on the label, still
+  counts as a second act. A script's `label.click()` likewise counts as one scripted click. In a
+  closed shadow root the monitor cannot see the label, so both clicks count and the report warns.
+  The tests "counts one click on … as one act, with no warning", "still counts a second, real
+  click after one on …" and "counts two clicks on the same label as two acts" pin this, on the
+  fixture page `labels.html`.
 - A consent wait should hold only the choice click. A driver that needs to open a settings panel
   first makes that click before `waitForConsentUpdate`, as `scenarios/flows/consent/README.md`
   says.
@@ -248,9 +261,14 @@ phases captured before that."
   none is needed for correctness, since a lost race ends the run.
 - Every `live()` check is limited to `CDP_QUESTION_MS` (3 seconds), like the questions about a
   frame's listeners, since a paused or busy page may never answer. Before the consent driver the
-  check is asked twice, as after a wait, so one long task of the page does not end the run. Two
-  checks that both get no answer count as "monitor not in place": the run ends as above, and the
-  report adds that the browser did not answer. After a wait, a check that gets no answer says the
+  check is asked twice, as after a wait, so one long task of the page does not end the run
+  (`checkBeforeDriver` in `src/phases.ts`). Two checks that both get no answer count as "monitor
+  not in place": the run ends as above, and the report adds "The tool asked the browser twice
+  whether its click monitor was running in the page, and the browser answered neither time within
+  3 seconds. …". When either check found the monitor not running, the browser did answer, so the
+  run ends with the run-ended line alone and no time-out warning, even if the other check got no
+  answer. The test "reports the monitor missing when the first check found it so and the second
+  got no answer" pins this. After a wait, a check that gets no answer says the
   page was busy, not that it did anything to the monitor, so the report gives a warning of its own
   in place of the lost-monitor warning: "The page kept the browser too busy to answer for more
   than 3 seconds after the choice, …". A lost-monitor warning appears only when the monitor was
@@ -377,7 +395,9 @@ CI has no Chromium, so every browser test skips there and must be run locally
 (`pnpm browsers` once). The fixture site is a copy of gtm-preview's pattern with this package's
 own pages and a server that always takes a free port, whatever `PORT` the shell sets (only
 `pnpm fixture` names one): the Cookiebot-shaped banner (`cookiebot.html`, and `?update-on-load` for a page that
-pushes a consent update while loading) and the banner that slides in (`slow-banner.html`).
+pushes a consent update while loading), the banner that slides in (`slow-banner.html`), and a
+banner of labelled choices (`labels.html`: a label that wraps a checkbox, a label for a radio, and
+a label in an open shadow root).
 
 ## Commands
 

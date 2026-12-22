@@ -1,7 +1,9 @@
 import type { Hit } from '@anthnyalxndr/gtm-preview/lib'
 import { describe, expect, it } from 'vitest'
 import {
+  LIVE_TIMEOUT_WARNING,
   NO_CLICK_WARNING,
+  checkBeforeDriver,
   choiceOf,
   choiceWarnings,
   labelHits,
@@ -10,6 +12,7 @@ import {
   phaseWindows,
   type Click,
 } from './phases'
+import type { LiveAnswer } from './session-evidence'
 
 const ordinary = (at: number): Click => ({ at, trusted: true })
 const scripted = (at: number): Click => ({ at, trusted: false })
@@ -236,6 +239,51 @@ describe('choiceWarnings', () => {
   it('names none of our functions', () => {
     const all = [...warn(true, [[]]), ...warn(true, [[ordinary(1), scripted(2)]])].join()
     expect(all).not.toMatch(/ctx\.|waitForConsentUpdate|driver\b/)
+  })
+})
+
+describe('checkBeforeDriver', () => {
+  /** A check that gives these answers in turn, and records how often it was asked. */
+  const answers = (...given: LiveAnswer[]) => {
+    const asked = { count: 0 }
+    const ask = async () => given[asked.count++] ?? 'missing'
+    return { ask, asked }
+  }
+
+  it('asks once when the monitor runs', async () => {
+    const { ask, asked } = answers('live')
+    expect(await checkBeforeDriver(ask)).toBe('live')
+    expect(asked.count).toBe(1)
+  })
+
+  it('asks again when the first question gets no answer, and takes the second', async () => {
+    expect(await checkBeforeDriver(answers('timed-out', 'live').ask)).toBe('live')
+    expect(await checkBeforeDriver(answers('missing', 'live').ask)).toBe('live')
+  })
+
+  it('says the browser did not answer only when neither question got an answer', async () => {
+    const { ask, asked } = answers('timed-out', 'timed-out')
+    expect(await checkBeforeDriver(ask)).toBe('timed-out')
+    expect(asked.count).toBe(2)
+  })
+
+  it('reports the monitor missing when the first check found it so and the second got no answer', async () => {
+    // The browser answered the first question, so the time-out warning would overstate what
+    // went unanswered.
+    const { ask, asked } = answers('missing', 'timed-out')
+    expect(await checkBeforeDriver(ask)).toBe('missing')
+    expect(asked.count).toBe(2)
+  })
+
+  it('reports the monitor missing when the second check found it so', async () => {
+    expect(await checkBeforeDriver(answers('timed-out', 'missing').ask)).toBe('missing')
+    expect(await checkBeforeDriver(answers('missing', 'missing').ask)).toBe('missing')
+  })
+
+  it('says in its warning that both questions went unanswered', () => {
+    expect(LIVE_TIMEOUT_WARNING).toBe(
+      'evidence: The tool asked the browser twice whether its click monitor was running in the page, and the browser answered neither time within 3 seconds. The tool counted the monitor as not running, which is why the warning above appears.',
+    )
   })
 })
 
