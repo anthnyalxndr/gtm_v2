@@ -62,10 +62,42 @@ export function clickMonitorScript(
   const blank = window !== window.top && location.href === 'about:blank';
   const report = (payload) => globalThis[${JSON.stringify(BINDING)}](payload);
   let heard = false;
+  // A click on a label makes the browser click the label's control as well, in the same task,
+  // with a copy of the click: the same time stamp, place, detail and trust. The copy is not a
+  // second act, so it is not reported. Only the copy can share the time stamp of the label's click.
+  // DOM methods are taken from the prototypes, never read through the element: an input named
+  // "closest" replaces form.closest in every world, this one too. A lookup that still throws
+  // gives no copy, so the click is reported.
+  let relayed = null;
+  const closest = Element.prototype.closest;
+  const contains = Node.prototype.contains;
+  const controlOf = Object.getOwnPropertyDescriptor(HTMLLabelElement.prototype, 'control').get;
+  const relayOf = (e) => {
+    try {
+      const target = e.composedPath()[0];
+      if (!(target instanceof Element)) return null;
+      const label = closest.call(target, 'label');
+      const control = label ? controlOf.call(label) : null;
+      if (!control || contains.call(control, target)) return null;
+      return { control, trusted: e.isTrusted, timeStamp: e.timeStamp, detail: e.detail, x: e.screenX, y: e.screenY };
+    } catch {
+      return null;
+    }
+  };
+  const isRelay = (e) => !!relayed && e.composedPath()[0] === relayed.control &&
+    e.isTrusted === relayed.trusted && e.timeStamp === relayed.timeStamp &&
+    e.detail === relayed.detail && e.screenX === relayed.x && e.screenY === relayed.y;
   const onEvent = (e) => {
     if (e.type === probe) { heard = true; return; }
     // Only the primary button chooses; a right or middle press is not an act on the banner.
     if (e.type === 'pointerdown') { if (e.isTrusted && e.button === 0) report('pointerdown'); return; }
+    if (isRelay(e)) { relayed = null; return; }
+    const relay = relayOf(e);
+    if (relay) {
+      relayed = relay;
+      // The copy comes before the task ends, so nothing is kept past it.
+      setTimeout(() => { if (relayed === relay) relayed = null; }, 0);
+    }
     // A click no press made, as Enter or Space on a button makes, has a detail of 0.
     report(e.isTrusted ? (e.detail === 0 ? 'key' : 'trusted') : 'scripted');
   };

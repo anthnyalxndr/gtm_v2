@@ -4,6 +4,7 @@
  * on Node's clock, the clock gtm-preview times hits by.
  */
 import type { AuditHit, OmittedVideo, Phase, PhaseWindow } from './types'
+import type { LiveAnswer } from './session-evidence'
 import type { Hit } from '@anthnyalxndr/gtm-preview/lib'
 
 /** A click the page received, as the capture-phase listener reported it. */
@@ -148,10 +149,27 @@ export function choiceWarnings(opts: {
 export const CDP_QUESTION_MS = 3000
 
 /**
- * Why the check before the consent driver counted the click monitor as not in place: it got no
- * answer, twice. It follows the run-ended line.
+ * The check before the consent driver: whether the click monitor runs in the page. It is asked
+ * twice, as after a wait, so that one long task of the page does not end the run. `timed-out`
+ * only when neither question got an answer in time. `missing` from either question means the
+ * browser said the monitor was not running, or the recorder knew no monitor context in the main
+ * frame and so asked nothing, or a CDP command failed. None of those is a time-out, so the
+ * time-out warning would overstate what went unanswered, and the run reports the monitor as not
+ * in place without it.
  */
-export const LIVE_TIMEOUT_WARNING = `evidence: The browser did not say within ${CDP_QUESTION_MS / 1000} seconds, asked twice, whether the tool's click monitor was running in the page. The tool counted it as not running, which is why the warning above appears.`
+export async function checkBeforeDriver(ask: () => Promise<LiveAnswer>): Promise<LiveAnswer> {
+  const first = await ask()
+  if (first === 'live') return 'live'
+  const second = await ask()
+  if (second === 'live') return 'live'
+  return first === 'timed-out' && second === 'timed-out' ? 'timed-out' : 'missing'
+}
+
+/**
+ * Why the check before the consent driver counted the click monitor as not in place: neither of
+ * its two questions got an answer. It follows the run-ended line.
+ */
+export const LIVE_TIMEOUT_WARNING = `evidence: The tool asked the browser twice whether its click monitor was running in the page, and the browser answered neither time within ${CDP_QUESTION_MS / 1000} seconds. The tool counted the monitor as not running, which is why the warning above appears.`
 
 /**
  * After a wait, the check of the click monitor got no answer. The page did nothing the tool saw
