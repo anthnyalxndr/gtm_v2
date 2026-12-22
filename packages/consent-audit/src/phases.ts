@@ -151,8 +151,11 @@ export const CDP_QUESTION_MS = 3000
 /**
  * The check before the consent driver: whether the click monitor runs in the page. It is asked
  * twice, as after a wait, so that one long task of the page does not end the run. `timed-out`
- * only when neither question got an answer; when one of them found the monitor not running,
- * that is what the run reports, since the browser did answer then.
+ * only when neither question got an answer in time. `missing` from either question means the
+ * browser said the monitor was not running, or the recorder knew no monitor context in the main
+ * frame and so asked nothing, or a CDP command failed. None of those is a time-out, so the
+ * time-out warning would overstate what went unanswered, and the run reports the monitor as not
+ * in place without it.
  */
 export async function checkBeforeDriver(ask: () => Promise<LiveAnswer>): Promise<LiveAnswer> {
   const first = await ask()

@@ -200,8 +200,11 @@ phases captured before that."
   screen position and time stamp as the label's click, which the browser copies and no later
   click can share. It forgets the label's click when the task ends. So one click on such a label
   gives no warning, and a later real click on the control, or a second click on the label, still
-  counts as a second act. A script's `label.click()` likewise counts as one scripted click. In a
-  closed shadow root the monitor cannot see the label, so both clicks count and the report warns.
+  counts as a second act. A script's `label.click()` likewise counts as one scripted click. Two
+  cases make the copy count as well, so the report warns of two clicks: in a closed shadow root
+  the monitor cannot see the label, and a page that changes the label's `for` or its control
+  during the click sends the copy to a control other than the one the monitor noted. Both
+  over-count and hide nothing.
   The tests "counts one click on … as one act, with no warning", "still counts a second, real
   click after one on …" and "counts two clicks on the same label as two acts" pin this, on the
   fixture page `labels.html`.
@@ -271,8 +274,10 @@ phases captured before that."
   (`checkBeforeDriver` in `src/phases.ts`). Two checks that both get no answer count as "monitor
   not in place": the run ends as above, and the report adds "The tool asked the browser twice
   whether its click monitor was running in the page, and the browser answered neither time within
-  3 seconds. …". When either check found the monitor not running, the browser did answer, so the
-  run ends with the run-ended line alone and no time-out warning, even if the other check got no
+  3 seconds. …". A check answers "missing" in three cases: the browser said the monitor was not
+  running, the recorder knew no monitor context in the main frame and so asked nothing, or a CDP
+  command failed. None of them is a time-out, so when either check answered "missing" the run
+  ends with the run-ended line alone and no time-out warning, even if the other check got no
   answer. The test "reports the monitor missing when the first check found it so and the second
   got no answer" pins this. After a wait, a check that gets no answer says the
   page was busy, not that it did anything to the monitor, so the report gives a warning of its own
