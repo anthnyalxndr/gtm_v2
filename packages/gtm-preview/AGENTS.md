@@ -172,7 +172,18 @@ How a record reaches Node:
   first puts the node in the document with a random marker, and the other takes it out at once.
   From then on only the two halves hold the node. The main world writes each item into the node's
   text and dispatches an event on it. An event on a node outside the document reaches only that
-  node's own listeners, and only the two halves can add them.
+  node's own listeners, and only the two halves can add them. Putting the node in the document can
+  run the other half at once, inside `appendChild`, so each half adds its listeners first.
+- A same-origin frame's initial about:blank can give way to the frame's real document in the same
+  window, for example when the parent reads the frame's `contentWindow` right after inserting it.
+  Neither half runs again then, and the node stays with the old document, where no listener
+  fires. So before each hand-off, and on each check, the node is adopted into the window's current
+  document. Adopting keeps its listeners and does not put it in the tree.
+- Every item carries a number, and the isolated world marks the node once its binding call has
+  returned. An item that was not taken is handed off again from a fresh task, with a growing
+  delay up to a second, and the items after it wait behind it. The order and the capture time
+  stay those of the push, and Node drops a number it has already seen. This covers a push made so
+  deep in the stack that the binding call overflows it.
 - A `CustomEvent` on `window` or `document`, even under a random name, would not be enough. Such
   an event passes through objects the page can reach, so a capture listener the page added first
   can stop it, and the page can dispatch one of its own.
@@ -211,18 +222,28 @@ A hostile page can:
 - Write the in-page arrays `__gtmPreviewRecords` and `__gtmPreviewDataLayer`. `waitForEvent`, the
   step and the driver's, polls the first of them, so a page can end a `waitForEvent` with a record
   it wrote there. `waitForRecord` reads only what reached Node.
+- Lose a record by pushing it with almost no stack left. A push made in the last few frames before
+  the limit can overflow before the hook has even queued the item, and the record is gone with no
+  warning. `test/hostile-page.integration.test.ts` measures this: of about 300 pushes made from
+  each frame up from the limit, at most the deepest is lost. Before the retry, dozens were.
 - Drop or alter the records of a frame that runs in another process. Chromium does that for a
   frame from another site in a headed run; the headless shell does not. Such a frame is a target
   of its own, and the isolated half reaches it only after its scripts may have run, so the page
   may find the meeting node first. When a record comes through such a frame, the report warns
-  and names the frame's origin. Node decides which documents are late: a document whose
-  isolated world `runImmediately` made existed before the setup, and so does a world whose
-  creation Node never saw. It does not trust the document's own loading state, which a page can
-  reset with `document.open()`. A frame that keeps the isolated half from meeting the main-world
-  half loses its records with no warning.
+  and names the frame's origin. A sandboxed frame has an opaque origin, and the warning names it
+  as a sandboxed frame with an opaque origin instead. Node decides which documents are late: a
+  document whose isolated world `runImmediately` made existed before the setup, and so does a
+  world whose creation Node never saw. It does not trust the document's own loading state, which
+  a page can reset with `document.open()`. A frame that keeps the isolated half from meeting the
+  main-world half loses its records with no warning.
 
-After the start URL loads, `runSession` asks the isolated world of the main frame whether it met
-the main-world half. If not, `errors` says the channel was not in place.
+Popups the page opens get neither half of the channel, so records from a popup are not captured
+at all, and nothing warns about it.
+
+After the start URL loads, and again when the session ends, `runSession` asks every frame's
+isolated world whether the main-world half still answers it. A frame that does not answer twice,
+200 ms apart, is named in `errors`: the main frame as "the page", any other by its origin. Asking
+also hands off what a frame still holds, so items a busy page left waiting reach Node by then.
 
 ## Tech stack
 
@@ -243,19 +264,19 @@ Run these from this directory. From the workspace root, prefix each with
 the workspace root, and the pre-commit hook runs the workspace's `pnpm verify`, which builds,
 typechecks, lints and tests every package including this one.
 
-| Task                       | Command                                                |
-| -------------------------- | ------------------------------------------------------ |
-| Chromium (one time)        | `pnpm browsers`                                        |
-| Run the CLI in dev         | `pnpm dev run scenarios/<name>.json --out report.json` |
-| Build                      | `pnpm build`                                           |
-| Run built CLI              | `pnpm start run scenarios/<name>.json`                 |
-| This package's checks      | `pnpm verify` (lint, typecheck, test)                  |
-| Tests                      | `pnpm test`                                            |
-| One test file              | `pnpm vitest run src/cli/parse-args.test.ts`           |
-| One test by name           | `pnpm vitest run -t "parses run with --out"`           |
-| Watch tests                | `pnpm test:watch`                                      |
-| Lint                       | `pnpm lint`                                            |
-| Typecheck                  | `pnpm typecheck`                                       |
+| Task                  | Command                                                |
+| --------------------- | ------------------------------------------------------ |
+| Chromium (one time)   | `pnpm browsers`                                        |
+| Run the CLI in dev    | `pnpm dev run scenarios/<name>.json --out report.json` |
+| Build                 | `pnpm build`                                           |
+| Run built CLI         | `pnpm start run scenarios/<name>.json`                 |
+| This package's checks | `pnpm verify` (lint, typecheck, test)                  |
+| Tests                 | `pnpm test`                                            |
+| One test file         | `pnpm vitest run src/cli/parse-args.test.ts`           |
+| One test by name      | `pnpm vitest run -t "parses run with --out"`           |
+| Watch tests           | `pnpm test:watch`                                      |
+| Lint                  | `pnpm lint`                                            |
+| Typecheck             | `pnpm typecheck`                                       |
 
 ## Architecture to keep as the code grows
 

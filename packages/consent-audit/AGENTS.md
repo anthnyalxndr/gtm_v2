@@ -320,8 +320,13 @@ phases captured before that."
   iframe that later loads a real URL like any other frame" and "warns when the page puts a
   listener ahead of the monitor in a friendly iframe" pin the rule.
 - Known limit: a hostile page can still push a fake `CONSENT_STATE` update into GTM's debug queue
-  itself and end `waitForConsentUpdate` early. gtm-preview's AGENTS.md, "What a hostile page can
-  do to the record stream", says which records a page can forge or suppress.
+  itself, and that ends `waitForConsentUpdate` as if the banner had updated consent. On the accept
+  path the run then captures the `after-consent` phase, and the summary's policy (`ruleFor` in
+  `src/summarize/policy.ts`) opens the rest of the visit as if the acceptance took effect. That
+  happens even when the banner never updated consent, so hits and cookies it should have held back
+  are judged allowed. On every other path the rule stays restricted whatever the phase, so a forged
+  update only moves where the phases split. gtm-preview's AGENTS.md, "What a hostile page can do
+  to the record stream", says which records a page can forge or suppress.
 - The report warns unless the waits held exactly one trusted act. The wording is PR 90's, in
   `src/phases.ts`, and the tests pin it. No click: "The tool saw no click while the consent choice
   was being made, …". With no press left without a click, more than one click or a scripted one

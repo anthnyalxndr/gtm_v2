@@ -180,6 +180,16 @@ export async function runSession(
       },
       warn: (message) => errors.push(message),
     })
+    // Every frame is asked whether the channel still works there, once the start URL has loaded
+    // and again at the end, which also hands off anything a frame still held. Each warning once.
+    const checkChannel = async (moment: string) => {
+      for (const frame of await channel.check()) {
+        const message = frame.main
+          ? `the tool's debug record channel was not working in the page ${moment}, so debug records from it may be missing`
+          : `the tool's debug record channel was not working in ${frame.where} ${moment}, so debug records from that frame may be missing`
+        if (!errors.includes(message)) errors.push(message)
+      }
+    }
 
     // Nothing may reach Tag Assistant.
     await page.route(/https:\/\/www\.googletagmanager\.com\/debug\/(bootstrap|badge)/, (route) =>
@@ -274,11 +284,7 @@ export async function runSession(
     log(`opening ${scenario.startUrl}`)
     await page.goto(scenario.startUrl, { waitUntil: 'load' })
     startUrlLoaded = true
-    if (!(await channel.live())) {
-      errors.push(
-        "the tool's debug record channel was not in place in the page after it loaded, so debug records may be missing",
-      )
-    }
+    await checkChannel('after it loaded')
     // A rejected container request (wrong or rotated code) must fail before any step runs,
     // otherwise a waitForEvent timeout would mask it.
     await waitForContainerStatus()
@@ -309,6 +315,7 @@ export async function runSession(
       }
     }
     if (scenario.settleMs > 0) await page.waitForTimeout(scenario.settleMs)
+    await checkChannel('when the session ended')
     if (beforeClose) await runHook('beforeClose', () => beforeClose(page))
     return redactSession()
   } catch (err) {

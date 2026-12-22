@@ -302,11 +302,14 @@ describe('a container rejected after the page loaded', () => {
 })
 
 describe('the record channel', () => {
-  it('warns when its isolated world is not in place once the page has loaded', async () => {
+  it('warns when its two halves do not reach each other once the page has loaded and at the end', async () => {
     fake.channelLive = false
     const raw = await runSession(scenario())
-    expect(raw.errors).toContain(
-      "the tool's debug record channel was not in place in the page after it loaded, so debug records may be missing",
+    expect(raw.errors).toEqual(
+      expect.arrayContaining([
+        "the tool's debug record channel was not working in the page after it loaded, so debug records from it may be missing",
+        "the tool's debug record channel was not working in the page when the session ended, so debug records from it may be missing",
+      ]),
     )
   })
 })

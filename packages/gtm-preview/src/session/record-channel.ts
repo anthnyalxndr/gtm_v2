@@ -1,7 +1,6 @@
 import type { BrowserContext, CDPSession, Frame, Page } from 'playwright'
 import {
   CHANNEL_STATE,
-  LATE_NOTICE,
   isolatedChannelScript,
   type ChannelNames,
   type EmittedItem,
@@ -9,6 +8,8 @@ import {
 
 /** How long a question to the browser about the channel may take before it counts as no. */
 const CHANNEL_QUESTION_MS = 3000
+/** How long to wait before asking a frame that did not answer once more, as it may be loading. */
+const RETRY_MS = 200
 
 export interface RecordChannelEvents {
   item(item: EmittedItem): void
@@ -16,9 +17,38 @@ export interface RecordChannelEvents {
   warn(message: string): void
 }
 
+/** A frame in which the two halves of the channel did not reach each other. */
+export interface BrokenFrame {
+  /** The page's main frame. */
+  main: boolean
+  /** How a warning names the frame, for example "a frame of https://example.com". */
+  where: string
+}
+
 export interface RecordChannel {
-  /** Whether the isolated half runs in the page's main frame and has met the main-world half. */
-  live(): Promise<boolean>
+  /**
+   * Ask every frame of the page, in its process and in any other, whether the two halves of the
+   * channel still reach each other there, and return those where they do not. Asking also hands
+   * off what a frame still holds, so items a busy page left waiting reach Node by then. A frame
+   * that does not answer is asked once more, since it may have been between documents.
+   */
+  check(): Promise<BrokenFrame[]>
+}
+
+/** How a warning names a frame from its origin. A sandboxed frame has an opaque origin. */
+export function frameName(origin: string | undefined): string {
+  if (origin === undefined) return 'a frame of an unknown origin'
+  if (origin === '' || origin === 'null' || origin === '://') {
+    return 'a sandboxed frame with an opaque origin'
+  }
+  return `a frame of ${origin}`
+}
+
+/** One CDP target's half of the channel: its session, and its isolated world in each frame. */
+interface Target {
+  session: CDPSession
+  /** The newest context of the isolated world in each frame, with its origin. */
+  worlds: Map<string, { id: number; origin: string }>
 }
 
 /**
@@ -30,7 +60,7 @@ export interface RecordChannel {
  * gets a session of its own when it attaches or navigates, which may be after its scripts ran.
  *
  * The main-world half is `debugQueueInitScript`, added with `page.addInitScript`, which reaches
- * every frame before its scripts run.
+ * every frame before its scripts run. Popups opened by the page get neither half.
  */
 export async function openRecordChannel(
   context: BrowserContext,
@@ -38,43 +68,47 @@ export async function openRecordChannel(
   names: ChannelNames,
   events: RecordChannelEvents,
 ): Promise<RecordChannel> {
-  const targets = new Set<string>()
-  // Origins already warned about, so one late frame gives one warning.
+  const targetIds = new Set<string>()
+  const targets: Target[] = []
+  // Frames already warned about, so one late frame gives one warning.
   const warned = new Set<string>()
 
   /** Install the isolated half in one target and pass on what it sends. */
-  const install = async (session: CDPSession) => {
-    // The isolated world's newest context in each frame, and each context's origin and lateness.
-    const worlds = new Map<string, number>()
+  const install = async (session: CDPSession): Promise<Target> => {
+    const worlds = new Map<string, { id: number; origin: string }>()
     const origins = new Map<number, string>()
+    // The last item number each context passed on. An item the main world handed off again,
+    // because it did not see that Node had it, comes with the same number and is dropped.
+    const lastSeq = new Map<number, number>()
     // Late is decided here, not by the page: a world created while the script was being added
     // comes from `runImmediately`, in a document whose scripts may already have run. Only a world
-    // created afterwards, for a new document, ran before that document's scripts. The script's
-    // own notice counts too, and so does a world whose creation was never seen.
+    // created afterwards, for a new document, ran before that document's scripts. A world whose
+    // creation was never seen counts as late too.
     let installing = true
     const late = new Set<number>()
     session.on('Runtime.executionContextCreated', ({ context: created }) => {
       const aux = created.auxData as { frameId?: string } | undefined
       if (created.name !== names.world || !aux?.frameId) return
-      worlds.set(aux.frameId, created.id)
+      worlds.set(aux.frameId, { id: created.id, origin: created.origin })
       origins.set(created.id, created.origin)
       if (installing) late.add(created.id)
     })
     session.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
       if (name !== names.binding) return
-      if (payload === LATE_NOTICE) return void late.add(executionContextId)
-      const item = parseItem(payload)
-      if (!item) return
+      const parsed = parsePayload(payload)
+      if (!parsed) return
+      if (parsed.seq <= (lastSeq.get(executionContextId) ?? -1)) return
+      lastSeq.set(executionContextId, parsed.seq)
       if (late.has(executionContextId) || !origins.has(executionContextId)) {
-        const origin = origins.get(executionContextId) ?? 'an unknown origin'
-        if (!warned.has(origin)) {
-          warned.add(origin)
+        const where = frameName(origins.get(executionContextId))
+        if (!warned.has(where)) {
+          warned.add(where)
           events.warn(
-            `debug records from a frame of ${origin} came through a channel set up after that frame's own scripts ran, so that frame could have dropped or altered them`,
+            `debug records from ${where} came through a channel set up after that frame's own scripts ran, so that frame could have dropped or altered them`,
           )
         }
       }
-      events.item(item)
+      events.item(parsed.item)
     })
     // Sent together; CDP runs a session's commands in order. Without the Page domain enabled the
     // script would not run in documents loaded later.
@@ -94,7 +128,9 @@ export async function openRecordChannel(
     // CDP sends a command's events before its answer, so every world `runImmediately` made is
     // already marked.
     installing = false
-    return worlds
+    const target = { session, worlds }
+    targets.push(target)
+    return target
   }
 
   const watchFrame = async (frame: Frame) => {
@@ -103,52 +139,112 @@ export async function openRecordChannel(
     const session = await context.newCDPSession(frame).catch(() => undefined)
     if (!session) return
     const { targetInfo } = await session.send('Target.getTargetInfo')
-    if (targets.has(targetInfo.targetId)) return void (await session.detach())
-    targets.add(targetInfo.targetId)
+    if (targetIds.has(targetInfo.targetId)) return void (await session.detach())
+    targetIds.add(targetInfo.targetId)
     await install(session)
   }
   const onFrame = (frame: Frame) => void watchFrame(frame).catch(() => {})
   page.on('frameattached', onFrame)
   page.on('framenavigated', onFrame)
 
-  const session = await context.newCDPSession(page)
-  const worlds = await install(session)
+  await install(await context.newCDPSession(page))
 
-  const askLive = async (): Promise<boolean> => {
+  /** The frame tree of one target, or undefined when the target is gone. */
+  const treeOf = async (target: Target): Promise<FrameTree | undefined> => {
     try {
-      const { frameTree } = await session.send('Page.getFrameTree')
-      const contextId = worlds.get(frameTree.frame.id)
-      if (contextId === undefined) return false
-      const { result } = await session.send('Runtime.evaluate', {
-        expression: `globalThis[${JSON.stringify(CHANNEL_STATE)}]?.connected === true`,
-        contextId,
-        returnByValue: true,
-      })
-      return result.value === true
+      return ((await target.session.send('Page.getFrameTree')) as { frameTree: FrameTree })
+        .frameTree
     } catch {
-      return false
+      return undefined
     }
   }
-  return {
-    async live() {
-      let timer: NodeJS.Timeout | undefined
-      const late = new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), CHANNEL_QUESTION_MS)
-      })
-      try {
-        return await Promise.race([askLive(), late])
-      } finally {
-        clearTimeout(timer)
+
+  /** Every frame, of every target, where a ping found no answer, by frame id. */
+  const askAll = async () => {
+    const broken = new Map<string, BrokenFrame>()
+    const trees = await Promise.all(targets.map(treeOf))
+    // A frame in another process is the root of its own target, and is asked there only.
+    const roots = new Set(trees.slice(1).flatMap((tree) => (tree ? [tree.frame.id] : [])))
+    for (const [i, target] of targets.entries()) {
+      const tree = trees[i]
+      if (!tree) continue
+      const walk = async (node: FrameTree, isRoot: boolean) => {
+        const { id } = node.frame
+        if (!isRoot && roots.has(id)) return
+        const world = target.worlds.get(id)
+        if (!(world && (await ping(target.session, world.id)))) {
+          broken.set(id, {
+            main: i === 0 && isRoot,
+            where: frameName(world?.origin ?? node.frame.securityOrigin),
+          })
+        }
+        for (const child of node.childFrames ?? []) await walk(child, false)
       }
+      await walk(tree, true)
+    }
+    return broken
+  }
+
+  return {
+    async check() {
+      const first = await withinLimit(askAll(), undefined)
+      if (first?.size === 0) return []
+      await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+      const again = await withinLimit(askAll(), undefined)
+      // No answer in time at all says the page's frames cannot be vouched for.
+      if (!first || !again) return [{ main: true, where: 'the page' }]
+      return [...first.keys()].filter((id) => again.has(id)).map((id) => again.get(id)!)
     },
   }
 }
 
-/** An item as the isolated world passed it on, or undefined when it is not one. */
-export function parseItem(payload: string): EmittedItem | undefined {
+interface FrameTree {
+  frame: { id: string; securityOrigin?: string }
+  childFrames?: FrameTree[]
+}
+
+/** Whether the main-world half answers the isolated world's ping in one frame. */
+async function ping(session: CDPSession, contextId: number): Promise<boolean> {
+  try {
+    const { result } = await session.send('Runtime.evaluate', {
+      expression: `globalThis[${JSON.stringify(CHANNEL_STATE)}]?.ping?.() === true`,
+      contextId,
+      returnByValue: true,
+    })
+    return result.value === true
+  } catch {
+    return false
+  }
+}
+
+/** `ask`, or `otherwise` if it has not answered within `CHANNEL_QUESTION_MS`. */
+async function withinLimit<T, U>(ask: Promise<T>, otherwise: U): Promise<T | U> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<U>((resolve) => {
+    timer = setTimeout(() => resolve(otherwise), CHANNEL_QUESTION_MS)
+  })
+  try {
+    return await Promise.race([ask, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** An item as the isolated world passed it on, with its number, or undefined when it is not one. */
+export function parsePayload(payload: string): { seq: number; item: EmittedItem } | undefined {
+  const cut = payload.indexOf('\n')
+  if (cut <= 0) return undefined
+  const seq = Number(payload.slice(0, cut))
+  if (!Number.isSafeInteger(seq) || seq < 0) return undefined
+  const item = parseItem(payload.slice(cut + 1))
+  return item ? { seq, item } : undefined
+}
+
+/** An item's JSON, or undefined when it is not a record or a dataLayer push. */
+export function parseItem(text: string): EmittedItem | undefined {
   let parsed: unknown
   try {
-    parsed = JSON.parse(payload)
+    parsed = JSON.parse(text)
   } catch {
     return undefined
   }

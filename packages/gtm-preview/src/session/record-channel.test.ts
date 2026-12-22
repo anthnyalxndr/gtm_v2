@@ -1,12 +1,28 @@
 import type { BrowserContext, Page } from 'playwright'
 import { describe, expect, it } from 'vitest'
-import { LATE_NOTICE, newChannelNames, type EmittedItem } from './debug-queue'
-import { openRecordChannel, parseItem } from './record-channel'
+import { newChannelNames, type EmittedItem } from './debug-queue'
+import { frameName, openRecordChannel, parseItem, parsePayload } from './record-channel'
+
+interface FakeFrame {
+  id: string
+  childFrames?: FakeFrame[]
+}
 
 /** A CDP session whose events a test fires itself, and what was sent through it. */
-function fakeSession(opts: { live?: boolean; existing?: { id: number; origin: string }[] } = {}) {
+function fakeSession(
+  opts: {
+    /** Isolated-world contexts that answer a ping. */
+    answering?: Set<number>
+    tree?: FakeFrame
+    existing?: { id: number; origin: string; frameId?: string }[]
+  } = {},
+) {
   const handlers = new Map<string, (event: unknown) => void>()
   const sent: { method: string; params?: Record<string, unknown> }[] = []
+  const toTree = (f: FakeFrame): unknown => ({
+    frame: { id: f.id },
+    childFrames: (f.childFrames ?? []).map(toTree),
+  })
   return {
     sent,
     fire: (event: string, payload: unknown) => handlers.get(event)?.(payload),
@@ -15,14 +31,21 @@ function fakeSession(opts: { live?: boolean; existing?: { id: number; origin: st
       sent.push({ method, params })
       // `runImmediately` makes a world in each document that already exists, before it answers.
       if (method === 'Page.addScriptToEvaluateOnNewDocument') {
-        for (const { id, origin } of opts.existing ?? []) {
+        for (const { id, origin, frameId } of opts.existing ?? []) {
           handlers.get('Runtime.executionContextCreated')?.({
-            context: { id, name: params?.worldName, origin, auxData: { frameId: `f${id}` } },
+            context: {
+              id,
+              name: params?.worldName,
+              origin,
+              auxData: { frameId: frameId ?? `f${id}` },
+            },
           })
         }
       }
-      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
-      if (method === 'Runtime.evaluate') return { result: { value: opts.live ?? true } }
+      if (method === 'Page.getFrameTree') return { frameTree: toTree(opts.tree ?? { id: 'main' }) }
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: opts.answering?.has(params?.contextId as number) ?? false } }
+      }
       return {}
     },
   }
@@ -39,17 +62,18 @@ async function open(opts: Parameters<typeof fakeSession>[0] = {}) {
     item: (item) => items.push(item),
     warn: (message) => warnings.push(message),
   })
-  const world = (id: number, origin: string) =>
+  const world = (id: number, origin: string, frameId = 'main') =>
     session.fire('Runtime.executionContextCreated', {
-      context: { id, name: names.world, origin, auxData: { frameId: 'main' } },
+      context: { id, name: names.world, origin, auxData: { frameId } },
     })
   const call = (payload: string, executionContextId = 1, name = names.binding) =>
     session.fire('Runtime.bindingCalled', { name, payload, executionContextId })
   return { session, names, items, warnings, channel, world, call }
 }
 
-const record = (eventName: string) =>
-  JSON.stringify({ kind: 'record', value: { messageType: 'EVENT_STARTED', key: { eventName } } })
+let seq = 0
+const record = (eventName: string, n = seq++) =>
+  `${n}\n${JSON.stringify({ kind: 'record', value: { messageType: 'EVENT_STARTED', key: { eventName } } })}`
 
 describe('openRecordChannel', () => {
   it('installs the binding and the script in one isolated world, for new documents and the current one', async () => {
@@ -78,29 +102,31 @@ describe('openRecordChannel', () => {
     ])
   })
 
-  it('warns once per origin when items come from a document set up after its scripts ran', async () => {
-    const { items, warnings, call, world } = await open()
+  it('drops an item handed off again under a number it already passed on', async () => {
+    const { items, call, world } = await open()
     world(1, 'https://example.test')
-    world(2, 'https://ads.example')
-    call(record('early'), 1)
-    call(LATE_NOTICE, 2)
-    expect(warnings).toEqual([])
-    call(record('late'), 2)
-    call(record('later'), 2)
-    expect(items).toHaveLength(3)
-    expect(warnings).toEqual([
-      "debug records from a frame of https://ads.example came through a channel set up after that frame's own scripts ran, so that frame could have dropped or altered them",
+    world(2, 'https://example.test', 'child')
+    call(record('first', 0), 1)
+    call(record('first again', 0), 1)
+    call(record('second', 1), 1)
+    // Numbers belong to one document's world: another frame starts at 0 too.
+    call(record('other frame', 0), 2)
+    expect(items.map((i) => (i.value as { key: { eventName: string } }).key.eventName)).toEqual([
+      'first',
+      'second',
+      'other frame',
     ])
   })
 
-  it('treats a document that existed before the setup as late, whatever its script says', async () => {
+  it('treats a document that existed before the setup as late', async () => {
     const { items, warnings, call } = await open({
       existing: [{ id: 7, origin: 'https://widget.example' }],
     })
     call(record('from-existing'), 7)
-    expect(items).toHaveLength(1)
+    call(record('again'), 7)
+    expect(items).toHaveLength(2)
     expect(warnings).toEqual([
-      expect.stringContaining('debug records from a frame of https://widget.example came through'),
+      "debug records from a frame of https://widget.example came through a channel set up after that frame's own scripts ran, so that frame could have dropped or altered them",
     ])
   })
 
@@ -111,14 +137,39 @@ describe('openRecordChannel', () => {
     expect(warnings).toEqual([expect.stringContaining('a frame of an unknown origin')])
   })
 
-  it('answers whether the isolated world of the main frame has met the main-world half', async () => {
-    const yes = await open()
-    expect(await yes.channel.live()).toBe(false)
-    yes.world(1, 'https://example.test')
-    expect(await yes.channel.live()).toBe(true)
-    const no = await open({ live: false })
-    no.world(1, 'https://example.test')
-    expect(await no.channel.live()).toBe(false)
+  it('names a sandboxed frame by what it is rather than by its opaque origin', async () => {
+    const { warnings, call } = await open({ existing: [{ id: 3, origin: '://' }] })
+    call(record('sandboxed'), 3)
+    expect(warnings).toEqual([
+      "debug records from a sandboxed frame with an opaque origin came through a channel set up after that frame's own scripts ran, so that frame could have dropped or altered them",
+    ])
+    expect(['null', '', '://'].map(frameName)).toEqual(
+      Array(3).fill('a sandboxed frame with an opaque origin'),
+    )
+  })
+
+  it('checks every frame and names those whose halves no longer reach each other', async () => {
+    const tree = { id: 'main', childFrames: [{ id: 'child', childFrames: [{ id: 'grandchild' }] }] }
+    const all = await open({ tree, answering: new Set([1, 2, 3]) })
+    all.world(1, 'https://example.test', 'main')
+    all.world(2, 'https://example.test', 'child')
+    all.world(3, 'https://ads.example', 'grandchild')
+    expect(await all.channel.check()).toEqual([])
+
+    const some = await open({ tree, answering: new Set([1]) })
+    some.world(1, 'https://example.test', 'main')
+    some.world(2, 'https://example.test', 'child')
+    // The grandchild has no isolated world at all.
+    expect(await some.channel.check()).toEqual([
+      { main: false, where: 'a frame of https://example.test' },
+      { main: false, where: 'a frame of an unknown origin' },
+    ])
+
+    const none = await open({ answering: new Set() })
+    none.world(1, 'https://example.test')
+    expect(await none.channel.check()).toEqual([
+      { main: true, where: 'a frame of https://example.test' },
+    ])
   })
 
   it('makes fresh random names for every session', () => {
@@ -131,26 +182,28 @@ describe('openRecordChannel', () => {
   })
 })
 
-describe('parseItem', () => {
-  it('accepts a record or a dataLayer push and nothing else', () => {
-    expect(parseItem(record('a'))).toEqual({
-      kind: 'record',
-      value: { messageType: 'EVENT_STARTED', key: { eventName: 'a' } },
+describe('parsePayload and parseItem', () => {
+  it('accept a numbered record or dataLayer push and nothing else', () => {
+    expect(parsePayload(record('a', 5))).toEqual({
+      seq: 5,
+      item: { kind: 'record', value: { messageType: 'EVENT_STARTED', key: { eventName: 'a' } } },
     })
     const push = { capturedAt: 1, pageUrl: 'https://example.test/', value: { event: 'x' } }
     expect(parseItem(JSON.stringify({ kind: 'dataLayer', value: push }))).toEqual({
       kind: 'dataLayer',
       value: push,
     })
-    for (const payload of [
+    for (const payload of ['', '1', '\n{}', '-1\n{}', 'x\n{}', record('a').split('\n')[1]!]) {
+      expect(parsePayload(payload)).toBeUndefined()
+    }
+    for (const text of [
       '',
       '1',
       'null',
       '{"kind":"other","value":{}}',
       '{"kind":"record","value":[]}',
-      LATE_NOTICE,
     ]) {
-      expect(parseItem(payload)).toBeUndefined()
+      expect(parseItem(text)).toBeUndefined()
     }
   })
 })

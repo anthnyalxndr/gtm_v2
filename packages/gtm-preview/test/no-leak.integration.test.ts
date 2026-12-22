@@ -32,7 +32,7 @@ const enabled = existsSync(chromium.executablePath())
 const packageDir = fileURLToPath(new URL('..', import.meta.url))
 // What a channel name looks like, for output from a process whose names this test cannot see.
 const CHANNEL_NAME =
-  /gtm-preview-(channel|rendezvous|item|hello)-|__gtmPreviewChannel_|[0-9a-f]{24}/
+  /gtm-preview-(channel|rendezvous|item|hello|ping|pong|ack)-|__gtmPreviewChannel_|[0-9a-f]{24}/
 
 describe.skipIf(!enabled)(
   'the record channel’s names (needs Chromium from `pnpm browsers`)',

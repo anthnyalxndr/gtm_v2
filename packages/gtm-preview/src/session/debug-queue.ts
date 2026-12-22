@@ -50,6 +50,11 @@ export interface ChannelNames {
   item: string
   /** The event type each side sends when it finds the other already waiting. */
   hello: string
+  /** The event types of the check that both halves still reach each other. */
+  ping: string
+  pong: string
+  /** What the isolated world writes into the node once Node has an item, for the main world to see. */
+  ack: string
 }
 
 export function newChannelNames(): ChannelNames {
@@ -60,15 +65,16 @@ export function newChannelNames(): ChannelNames {
     rendezvous: `gtm-preview-rendezvous-${hex()}`,
     item: `gtm-preview-item-${hex()}`,
     hello: `gtm-preview-hello-${hex()}`,
+    ping: `gtm-preview-ping-${hex()}`,
+    pong: `gtm-preview-pong-${hex()}`,
+    ack: `gtm-preview-ack-${hex()}`,
   }
 }
 
-/** Where the isolated world keeps its state, for the check after load. Only that world sees it. */
+/** Where the isolated world keeps its state, for the checks. Only that world sees it. */
 export const CHANNEL_STATE = '__gtmPreviewChannelState'
-/** What the isolated world sends once when it was set up after the document's own scripts ran. */
-export const LATE_NOTICE = '{"kind":"late"}'
-/** The most items the main world holds for an isolated world that has not answered yet. */
-const MAX_BUFFERED = 10_000
+/** The most items the main world holds for an isolated world that has not taken them yet. */
+const MAX_HELD = 10_000
 
 /**
  * The main-world half of the record channel, installed before any page script runs. GTM's debug
@@ -87,6 +93,15 @@ const MAX_BUFFERED = 10_000
  *   script can reach, and dispatches an event on it. Only the two halves of the channel hold that
  *   node: they find each other through the document before the page's first script, and the node
  *   is removed from the document at once. A detached node's event reaches only its own listeners.
+ * - A same-origin frame's initial about:blank gives way to the frame's real document in the same
+ *   window, and neither half runs again. The node would stay with the old document, where no
+ *   listener fires, so before each hand-off it is adopted into the window's current document.
+ *   Adopting keeps its listeners and does not put it in the tree.
+ * - Every item carries a number, and the isolated world marks the node once Node has the item.
+ *   An item that was not taken, for example because the push came so deep in the stack that the
+ *   binding call overflowed it, is handed off again from a fresh task, and the items after it wait
+ *   behind it, so the order and the capture time stay those of the push. Node drops a number it
+ *   has already seen.
  *
  * What the page can still do is in AGENTS.md, "What a hostile page can do to the record stream".
  */
@@ -100,7 +115,11 @@ export function debugQueueInitScript(names: ChannelNames): string {
   const TOKEN = ${JSON.stringify(names.rendezvous)};
   const ITEM = ${JSON.stringify(names.item)};
   const HELLO = ${JSON.stringify(names.hello)};
+  const PING = ${JSON.stringify(names.ping)};
+  const PONG = ${JSON.stringify(names.pong)};
+  const ACK = ${JSON.stringify(names.ack)};
   // Taken before any page script runs. A page that replaces the originals later changes none of these.
+  const win = window;
   const apply = Reflect.apply;
   const create = Object.create;
   const keys = Object.keys;
@@ -114,6 +133,10 @@ export function debugQueueInitScript(names: ChannelNames): string {
   const now = Date.now;
   const getTime = Date.prototype.getTime;
   const toISOString = Date.prototype.toISOString;
+  const numberValue = Number.prototype.valueOf;
+  const stringValue = String.prototype.valueOf;
+  const booleanValue = Boolean.prototype.valueOf;
+  const bigintValue = BigInt.prototype.valueOf;
   const weakSet = new WeakSet();
   const weakHas = WeakSet.prototype.has;
   const weakAdd = WeakSet.prototype.add;
@@ -121,45 +144,111 @@ export function debugQueueInitScript(names: ChannelNames): string {
   const EventCtor = Event;
   const dispatch = EventTarget.prototype.dispatchEvent;
   const setData = describe(CharacterData.prototype, 'data').set;
+  const getData = describe(CharacterData.prototype, 'data').get;
   const getTitle = describe(Document.prototype, 'title').get;
+  const adoptNode = Document.prototype.adoptNode;
+  const getDocument = (describe(win, 'document') || describe(Window.prototype, 'document')).get;
   const loc = location;
-  const doc = document;
-  const win = window;
+  let doc = document;
 
   // Meet the isolated world on a comment node. Whichever half runs first puts it in the document;
   // the second takes it out and says hello. No page script has run yet, so none can see it.
+  // Putting the node in the document can run the isolated half at once, inside appendChild, so the
+  // listeners go on before it is put there (see the end of the meeting, below).
   let node = null;
   const kids = doc.childNodes;
   for (let i = 0; i < kids.length; i++) {
     const c = kids[i];
     if (c.nodeType === 8 && c.data === TOKEN) node = c;
   }
-  let connected = false;
-  // Items sent before the isolated world answered, in order, in an object no prototype reaches.
-  const held = create(null);
-  let heldCount = 0;
-  const handOff = (text) => {
-    apply(setData, node, [text]);
-    apply(dispatch, node, [new EventCtor(ITEM)]);
+  const found = node !== null;
+  if (found) doc.removeChild(node);
+  else node = doc.createComment(TOKEN);
+  // Keep the node with the window's document, which changes when a frame's initial about:blank
+  // is replaced in the same window. Events on a node of a document that is gone reach nobody.
+  const follow = () => {
+    const current = apply(getDocument, win, []);
+    if (current === doc) return;
+    doc = current;
+    apply(adoptNode, current, [node]);
   };
-  const send = (text) => {
-    if (connected) return handOff(text);
-    if (heldCount < ${MAX_BUFFERED}) held[heldCount++] = text;
+
+  // Items not yet taken, in order, in an object no prototype reaches. Each is an object with no
+  // prototype too, so a setter the page put on Object.prototype sees none of its fields.
+  const queue = create(null);
+  let head = 0;
+  let tail = 0;
+  let nextSeq = 0;
+  let connected = false;
+  let timer = false;
+  let wait = 0;
+  // True when Node has the item: the isolated world marks the node after its binding call returns.
+  const handOff = (text, seq) => {
+    follow();
+    apply(setData, node, [seq + '\\n' + text]);
+    apply(dispatch, node, [new EventCtor(ITEM)]);
+    return apply(getData, node, []) === ACK;
+  };
+  // Hand off what is waiting, in order, and stop at the first item not taken. A record that could
+  // not be copied when it was pushed is copied here, from a fresh task, if this is one.
+  const drain = (fresh) => {
+    while (head < tail) {
+      if (!connected) return false;
+      const e = queue[head];
+      if (!e.built) {
+        if (!fresh) return false;
+        let text;
+        try { text = build(e); } catch { text = fallback(e); }
+        e.text = text;
+        e.built = true;
+        e.raw = undefined;
+      }
+      if (e.text !== undefined) {
+        let taken = false;
+        try { taken = handOff(e.text, e.seq); } catch {}
+        if (!taken) return false;
+      }
+      queue[head] = undefined;
+      head++;
+    }
+    return true;
+  };
+  const tick = () => {
+    timer = false;
+    if (drain(true)) { wait = 0; return; }
+    wait = wait === 0 ? 1 : wait < 500 ? wait * 2 : 1000;
+    schedule();
+  };
+  const schedule = () => {
+    if (timer || !connected) return;
+    try { apply(delay, win, [tick, wait]); timer = true; } catch {}
+  };
+  const enqueue = (e) => {
+    if (tail - head >= ${MAX_HELD}) return;
+    queue[tail++] = e;
+    if (!drain(false)) schedule();
   };
   const connect = () => {
     if (connected) return;
     connected = true;
-    for (let i = 0; i < heldCount; i++) handOff(held[i]);
-    heldCount = 0;
+    if (!drain(true)) schedule();
   };
-  if (node) {
-    doc.removeChild(node);
-    node.addEventListener(HELLO, connect);
+  node.addEventListener(HELLO, connect);
+  // The isolated world's check: answer it, and hand off anything still waiting while the stack is
+  // fresh, so an item a busy page left behind reaches Node by the end of the session. Only the
+  // isolated half can send it, so it also says the two have met.
+  node.addEventListener(PING, () => {
+    try {
+      follow();
+      apply(dispatch, node, [new EventCtor(PONG)]);
+      connect();
+      if (!drain(true)) schedule();
+    } catch {}
+  });
+  if (found) {
     connected = true;
     node.dispatchEvent(new Event(HELLO));
   } else {
-    node = doc.createComment(TOKEN);
-    node.addEventListener(HELLO, connect);
     doc.appendChild(node);
   }
 
@@ -177,12 +266,18 @@ export function debugQueueInitScript(names: ChannelNames): string {
     if (t === 'bigint') throw new TypeError('BigInt');
     if (t !== 'object') return undefined;
     for (let i = 0; i < depth; i++) if (stack[i] === v) throw new TypeError('cycle');
-    // A Date, told by its internal slot, becomes its ISO string as Date.prototype.toJSON makes it.
-    let isDate = false;
-    try { apply(getTime, v, []); isDate = true; } catch {}
-    if (isDate) {
+    // A Date and a boxed primitive, told by their internal slots, become what JSON.stringify makes
+    // of them, without calling a toJSON or valueOf of the page's.
+    try {
+      apply(getTime, v, []);
       try { return stringify(apply(toISOString, v, [])); } catch { return 'null'; }
-    }
+    } catch {}
+    try { const n = apply(numberValue, v, []); return isFinite(n) ? stringify(n) : 'null'; } catch {}
+    try { return stringify(apply(stringValue, v, [])); } catch {}
+    try { return apply(booleanValue, v, []) ? 'true' : 'false'; } catch {}
+    let big = false;
+    try { apply(bigintValue, v, []); big = true; } catch {}
+    if (big) throw new TypeError('BigInt');
     stack[depth++] = v;
     try {
       if (isArray(v)) {
@@ -210,11 +305,9 @@ export function debugQueueInitScript(names: ChannelNames): string {
     }
     return out;
   };
-  const stamp = () =>
-    '"capturedAt":' + stringify(apply(now, Date, [])) + ',"pageUrl":' + stringify(loc.href);
   // The in-page copy, for waitForFunction polling. The page can reach these arrays, so this is
-  // done after the hand-off and may fail. A descriptor with no prototype reads no field the page
-  // put on Object.prototype.
+  // done once the item is queued and may fail. A descriptor with no prototype reads no field the
+  // page put on Object.prototype.
   const append = (arr, value) => {
     try {
       const d = create(null);
@@ -231,25 +324,59 @@ export function debugQueueInitScript(names: ChannelNames): string {
   win[RECORDS] = records;
   win[DL] = pushes;
 
-  const record = (m) => {
-    let inner;
-    try {
-      inner = typeof m === 'object' && m !== null && !isArray(m) ? body(m) : undefined;
-    } catch {}
-    if (inner === undefined) {
-      let type = 'undefined';
-      // As String(m && m.messageType) said before, without calling a toString of the page's.
-      try {
-        const t = m && m.messageType;
-        type = typeof t === 'object' && t !== null ? 'object' : typeof t === 'function' ? 'function' : '' + t;
-      } catch {}
-      inner = '"messageType":' + stringify(type) + ',"unserialisable":true';
-    }
+  const stamp = (e) => '"capturedAt":' + stringify(e.at) + ',"pageUrl":' + stringify(e.url);
+  const recordText = (e, inner) => {
     let title = '';
-    try { title = apply(getTitle, doc, []); } catch {}
-    const json = '{' + (inner ? inner + ',' : '') + stamp() + ',"pageTitle":' + stringify(title) + '}';
-    send('{"kind":"record","value":' + json + '}');
-    try { append(records, parse(json)); } catch {}
+    try { title = apply(getTitle, apply(getDocument, win, []), []); } catch {}
+    const json = '{' + (inner ? inner + ',' : '') + stamp(e) + ',"pageTitle":' + stringify(title) + '}';
+    append(records, parse(json));
+    return '{"kind":"record","value":' + json + '}';
+  };
+  // A record whose fields could not be copied keeps only its type.
+  const fallback = (e) => {
+    if (e.kind !== 'record') return undefined;
+    let type = 'undefined';
+    // As String(m && m.messageType) said before, without calling a toString of the page's.
+    try {
+      const t = e.raw && e.raw.messageType;
+      type = typeof t === 'object' && t !== null ? 'object' : typeof t === 'function' ? 'function' : '' + t;
+    } catch {}
+    return recordText(e, '"messageType":' + stringify(type) + ',"unserialisable":true');
+  };
+  const build = (e) => {
+    const m = e.raw;
+    if (e.kind === 'record') {
+      if (typeof m !== 'object' || m === null || isArray(m)) return fallback(e);
+      return recordText(e, body(m));
+    }
+    const value = ser(m);
+    if (value === undefined) return undefined;
+    const json = '{' + stamp(e) + ',"value":' + value + (e.pre ? ',"preexisting":true' : '') + '}';
+    append(pushes, parse(json));
+    return '{"kind":"dataLayer","value":' + json + '}';
+  };
+  // Queue an item with its number, time and URL, copied now if the stack allows and later if not.
+  const item = (kind, raw, pre) => {
+    const e = create(null);
+    e.seq = nextSeq++;
+    e.kind = kind;
+    e.raw = raw;
+    e.pre = pre;
+    e.at = apply(now, Date, []);
+    e.url = loc.href;
+    e.built = false;
+    try {
+      e.text = build(e);
+      e.built = true;
+      e.raw = undefined;
+    } catch {
+      // A copy that a cycle or a BigInt stops fails again later, which gives the fallback then.
+    }
+    enqueue(e);
+  };
+
+  const record = (m) => {
+    try { item('record', m, false); } catch {}
     try {
       const data = m && m.messageType === 'CONTAINER_STARTING' ? m.data : undefined;
       const resume = data ? data.resume : undefined;
@@ -273,13 +400,7 @@ export function debugQueueInitScript(names: ChannelNames): string {
   defineProperty(win, QUEUE, { get: () => sink, set: () => {}, configurable: false });
 
   const pushed = (it, preexisting) => {
-    try {
-      const value = ser(it);
-      if (value === undefined) return;
-      const json = '{' + stamp() + ',"value":' + value + (preexisting ? ',"preexisting":true' : '') + '}';
-      send('{"kind":"dataLayer","value":' + json + '}');
-      append(pushes, parse(json));
-    } catch {}
+    try { item('dataLayer', it, preexisting); } catch {}
   };
   const wrap = (arr) => {
     if (!arr || (typeof arr !== 'object' && typeof arr !== 'function')) return arr;
@@ -311,39 +432,49 @@ export function debugQueueInitScript(names: ChannelNames): string {
  * binding exists only there, so no page script can call it, read its name, or replace it.
  *
  * It finds the main world's comment node, or leaves one for it, and passes every item that
- * arrives on that node to Node. It runs before the document's own scripts when the setup was in
- * place before the document was created. Otherwise (a frame in another process that was set up
- * after it loaded) the page may have reached the node first, so it says so once and Node warns
- * when an item comes from that document. Node does not rely on that notice alone: a page can make
- * the document look as if it were still loading, so Node also counts as late every world that
- * `runImmediately` made in a document that already existed.
+ * arrives on that node to Node, marking the node once its binding call has returned. Its `ping`
+ * asks the main-world half to answer through the node, which is how Node checks that the two still
+ * reach each other in a frame. Node, not this script, decides whether a document was set up after
+ * its own scripts ran: a page can make its document look as if it were still loading.
  */
 export function isolatedChannelScript(names: ChannelNames): string {
   return `(() => {
   const TOKEN = ${JSON.stringify(names.rendezvous)};
   const ITEM = ${JSON.stringify(names.item)};
   const HELLO = ${JSON.stringify(names.hello)};
+  const PING = ${JSON.stringify(names.ping)};
+  const PONG = ${JSON.stringify(names.pong)};
+  const ACK = ${JSON.stringify(names.ack)};
   const BINDING = ${JSON.stringify(names.binding)};
   const STATE = ${JSON.stringify(CHANNEL_STATE)};
   if (globalThis[STATE]) return;
-  const early = document.readyState === 'loading' && document.scripts.length === 0;
-  const state = { early, connected: false };
-  globalThis[STATE] = state;
-  const send = (text) => { try { globalThis[BINDING](text); } catch {} };
   let node = null;
   for (const c of document.childNodes) if (c.nodeType === 8 && c.data === TOKEN) node = c;
   const found = node !== null;
   if (found) node.remove();
-  else {
-    node = document.createComment(TOKEN);
-    document.appendChild(node);
-  }
-  if (!early) send(${JSON.stringify(LATE_NOTICE)});
-  node.addEventListener(ITEM, () => send(node.data));
+  else node = document.createComment(TOKEN);
+  const state = { connected: found };
+  globalThis[STATE] = state;
+  node.addEventListener(ITEM, () => {
+    const text = node.data;
+    try {
+      globalThis[BINDING](text);
+      node.data = ACK;
+    } catch {}
+  });
   node.addEventListener(HELLO, () => { state.connected = true; });
-  if (found) {
-    state.connected = true;
-    node.dispatchEvent(new Event(HELLO));
-  }
+  state.ping = () => {
+    if (node.ownerDocument !== document) document.adoptNode(node);
+    let pong = false;
+    const onPong = () => { pong = true; };
+    node.addEventListener(PONG, onPong);
+    node.dispatchEvent(new Event(PING));
+    node.removeEventListener(PONG, onPong);
+    return pong;
+  };
+  // Putting the node in the document can run the main-world half at once, inside appendChild, so
+  // it goes there only now that every listener is on it.
+  if (found) node.dispatchEvent(new Event(HELLO));
+  else document.appendChild(node);
 })()`
 }

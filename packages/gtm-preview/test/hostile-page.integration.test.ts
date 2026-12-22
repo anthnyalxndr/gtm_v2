@@ -24,13 +24,13 @@ describe.skipIf(!enabled)('a hostile page (needs Chromium from `pnpm browsers`)'
   })
   afterAll(() => site.close())
 
-  const run = (attack: string, opts: RunOptions = {}) =>
+  const run = (attack: string, opts: RunOptions & { startUrl?: string } = {}) =>
     runSession(
       runnableFromEnv(
         resolveScenario(
           parseScenario({
             name: 'hostile',
-            startUrl: `${site.baseUrl}/hostile.html?attack=${attack}`,
+            startUrl: opts.startUrl ?? `${site.baseUrl}/hostile.html?attack=${attack}`,
             container: { id: 'GTM-FIXTURE', environment: 2, authCodeEnv: 'UNUSED_CODE' },
             settleMs: 200,
           }),
@@ -106,6 +106,28 @@ describe.skipIf(!enabled)('a hostile page (needs Chromium from `pnpm browsers`)'
     60_000,
   )
 
+  it.concurrent.each(['touch', 'popups'])(
+    'keeps a same-origin frame’s records when its initial about:blank is touched first (%s)',
+    async (trigger) => {
+      const raw = await run('none', {
+        startUrl: `${site.baseUrl}/swap.html?trigger=${trigger}`,
+        afterLoad: async (page) => {
+          const child = page.frame({ url: /frame-records\.html$/ })
+          await child?.evaluate(() => {
+            const w = window as unknown as Record<string, { push: (r: unknown) => void }>
+            w['google.tagmanager.debugui2.queue']!.push({
+              messageType: 'EVENT_STARTED',
+              key: { publicId: 'GTM-FIXTURE', groupId: '9', eventId: 2, eventName: 'later' },
+            })
+          })
+        },
+      })
+      expect(eventNames(raw)).toEqual(['in_frame', 'later'])
+      expect(raw.errors).toEqual([expect.stringContaining('never requested container GTM-FIXTURE')])
+    },
+    60_000,
+  )
+
   it.concurrent(
     'copies records and pushes as JSON.stringify did before the channel moved',
     async () => {
@@ -121,6 +143,7 @@ describe.skipIf(!enabled)('a hostile page (needs Chromium from `pnpm browsers`)'
               gone: undefined,
               holes: [1, , 3], // eslint-disable-line no-sparse-arrays
               nested: { deep: [{ x: 'y' }] },
+              boxed: [new String('ab'), new Number(3), new Boolean(false)],
             }
             const cyclic: Record<string, unknown> = { event: 'cyclic' }
             cyclic.self = cyclic
@@ -138,6 +161,59 @@ describe.skipIf(!enabled)('a hostile page (needs Chromium from `pnpm browsers`)'
       })
       expect(raw.dataLayer.map((p) => p.value)).toEqual([{ event: 'after_attack' }, expected])
       expect(raw.records.at(-1)).toMatchObject({ messageType: 'undefined', unserialisable: true })
+    },
+    60_000,
+  )
+
+  it.concurrent(
+    'keeps records pushed close to the stack limit, in order and with their own capture time',
+    async () => {
+      // d is how many frames above the deepest one the push was made from. A push that threw in the
+      // page never reached the queue, as it would not have reached GTM's own either.
+      let outcome: Record<number, 'pushed' | 'threw'> = {}
+      const raw = await run('none', {
+        afterLoad: async (page) => {
+          outcome = await page.evaluate(() => {
+            const queue = (
+              window as unknown as {
+                'google.tagmanager.debugui2.queue': { push: (r: unknown) => void }
+              }
+            )['google.tagmanager.debugui2.queue']
+            const out: Record<number, 'pushed' | 'threw'> = {}
+            let bottom = -1
+            const dive = (n: number): void => {
+              try {
+                dive(n + 1)
+              } catch {
+                if (bottom < 0) bottom = n
+              }
+              const d = bottom - n
+              if (d >= 300) return
+              try {
+                queue.push({ messageType: 'EVENT_STARTED', key: { eventName: `deep_${d}` } })
+                out[d] = 'pushed'
+              } catch {
+                out[d] = 'threw'
+              }
+            }
+            dive(0)
+            return out
+          })
+        },
+      })
+      const deep = raw.records.filter((r) => String(r.key?.eventName).startsWith('deep_'))
+      const arrived = deep.map((r) => Number(String(r.key!.eventName).slice('deep_'.length)))
+      const lost = Object.entries(outcome)
+        .filter(([d, o]) => o === 'pushed' && !arrived.includes(Number(d)))
+        .map(([d]) => Number(d))
+      // What is left is a push made with so little stack that the hook cannot even queue it: at
+      // most the few deepest frames. Before the retry, dozens of pushes up to 40 frames up were lost.
+      expect(lost.filter((d) => d >= 3)).toEqual([])
+      expect(arrived.length).toBeGreaterThan(290)
+      // The deepest push came first, and a retried one keeps its place and its time.
+      expect(arrived).toEqual([...arrived].sort((a, b) => a - b))
+      const times = deep.map((r) => r.capturedAt)
+      expect(times).toEqual([...times].sort((a, b) => a - b))
     },
     60_000,
   )
