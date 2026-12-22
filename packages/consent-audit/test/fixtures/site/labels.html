@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fixture with a banner of labelled choices</title>
+    <style>
+      label,
+      input {
+        display: block;
+        margin: 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Fixture with a banner of labelled choices</h1>
+    <!-- A click on a label makes the browser click its control too, with a copy of the click. -->
+    <div id="banner">
+      <label id="wrapped-label"
+        ><span id="wrapped-text">Statistics</span> <input type="checkbox" id="statistics"
+      /></label>
+      <label id="radio-label" for="marketing-off">No marketing</label>
+      <input type="radio" id="marketing-off" name="marketing" />
+      <div id="shadow-host"></div>
+      <!-- Inputs named after DOM methods replace them on the form, in every world. -->
+      <form id="clobbered" style="padding: 24px">
+        <input name="closest" /><input name="contains" /><input name="control" />
+      </form>
+    </div>
+    <script>
+      // Banners such as Usercentrics draw theirs in a shadow root.
+      document.getElementById('shadow-host').attachShadow({ mode: 'open' }).innerHTML =
+        '<label id="shadow-label" for="shadow-box">Preferences</label>' +
+        '<input type="checkbox" id="shadow-box" />'
+      // Every click the page receives, so a test can see the label's click and its copy.
+      window.clicks = []
+      addEventListener(
+        'click',
+        function (e) {
+          window.clicks.push(e.composedPath()[0].id)
+        },
+        true,
+      )
+    </script>
+  </body>
+</html>
