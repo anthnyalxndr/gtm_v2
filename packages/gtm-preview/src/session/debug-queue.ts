@@ -212,8 +212,19 @@ export function debugQueueInitScript(names: ChannelNames): string {
   };
   const stamp = () =>
     '"capturedAt":' + stringify(apply(now, Date, [])) + ',"pageUrl":' + stringify(loc.href);
-  const append = (arr, value) =>
-    defineProperty(arr, arr.length, { value, writable: true, enumerable: true, configurable: true });
+  // The in-page copy, for waitForFunction polling. The page can reach these arrays, so this is
+  // done after the hand-off and may fail. A descriptor with no prototype reads no field the page
+  // put on Object.prototype.
+  const append = (arr, value) => {
+    try {
+      const d = create(null);
+      d.value = value;
+      d.writable = true;
+      d.enumerable = true;
+      d.configurable = true;
+      defineProperty(arr, arr.length, d);
+    } catch {}
+  };
 
   const records = [];
   const pushes = [];
@@ -237,8 +248,8 @@ export function debugQueueInitScript(names: ChannelNames): string {
     let title = '';
     try { title = apply(getTitle, doc, []); } catch {}
     const json = '{' + (inner ? inner + ',' : '') + stamp() + ',"pageTitle":' + stringify(title) + '}';
-    append(records, parse(json));
     send('{"kind":"record","value":' + json + '}');
+    try { append(records, parse(json)); } catch {}
     try {
       const data = m && m.messageType === 'CONTAINER_STARTING' ? m.data : undefined;
       const resume = data ? data.resume : undefined;
@@ -266,8 +277,8 @@ export function debugQueueInitScript(names: ChannelNames): string {
       const value = ser(it);
       if (value === undefined) return;
       const json = '{' + stamp() + ',"value":' + value + (preexisting ? ',"preexisting":true' : '') + '}';
-      append(pushes, parse(json));
       send('{"kind":"dataLayer","value":' + json + '}');
+      append(pushes, parse(json));
     } catch {}
   };
   const wrap = (arr) => {
@@ -303,7 +314,9 @@ export function debugQueueInitScript(names: ChannelNames): string {
  * arrives on that node to Node. It runs before the document's own scripts when the setup was in
  * place before the document was created. Otherwise (a frame in another process that was set up
  * after it loaded) the page may have reached the node first, so it says so once and Node warns
- * when an item comes from that document.
+ * when an item comes from that document. Node does not rely on that notice alone: a page can make
+ * the document look as if it were still loading, so Node also counts as late every world that
+ * `runImmediately` made in a document that already existed.
  */
 export function isolatedChannelScript(names: ChannelNames): string {
   return `(() => {

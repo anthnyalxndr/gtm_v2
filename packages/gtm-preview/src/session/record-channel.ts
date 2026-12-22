@@ -47,19 +47,25 @@ export async function openRecordChannel(
     // The isolated world's newest context in each frame, and each context's origin and lateness.
     const worlds = new Map<string, number>()
     const origins = new Map<number, string>()
+    // Late is decided here, not by the page: a world created while the script was being added
+    // comes from `runImmediately`, in a document whose scripts may already have run. Only a world
+    // created afterwards, for a new document, ran before that document's scripts. The script's
+    // own notice counts too, and so does a world whose creation was never seen.
+    let installing = true
     const late = new Set<number>()
     session.on('Runtime.executionContextCreated', ({ context: created }) => {
       const aux = created.auxData as { frameId?: string } | undefined
       if (created.name !== names.world || !aux?.frameId) return
       worlds.set(aux.frameId, created.id)
       origins.set(created.id, created.origin)
+      if (installing) late.add(created.id)
     })
     session.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
       if (name !== names.binding) return
       if (payload === LATE_NOTICE) return void late.add(executionContextId)
       const item = parseItem(payload)
       if (!item) return
-      if (late.has(executionContextId)) {
+      if (late.has(executionContextId) || !origins.has(executionContextId)) {
         const origin = origins.get(executionContextId) ?? 'an unknown origin'
         if (!warned.has(origin)) {
           warned.add(origin)
@@ -85,6 +91,9 @@ export async function openRecordChannel(
         runImmediately: true,
       }),
     ])
+    // CDP sends a command's events before its answer, so every world `runImmediately` made is
+    // already marked.
+    installing = false
     return worlds
   }
 

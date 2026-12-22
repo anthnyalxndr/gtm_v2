@@ -4,7 +4,7 @@ import { LATE_NOTICE, newChannelNames, type EmittedItem } from './debug-queue'
 import { openRecordChannel, parseItem } from './record-channel'
 
 /** A CDP session whose events a test fires itself, and what was sent through it. */
-function fakeSession(opts: { live?: boolean } = {}) {
+function fakeSession(opts: { live?: boolean; existing?: { id: number; origin: string }[] } = {}) {
   const handlers = new Map<string, (event: unknown) => void>()
   const sent: { method: string; params?: Record<string, unknown> }[] = []
   return {
@@ -13,6 +13,14 @@ function fakeSession(opts: { live?: boolean } = {}) {
     on: (event: string, handler: (event: unknown) => void) => void handlers.set(event, handler),
     send: async (method: string, params?: Record<string, unknown>) => {
       sent.push({ method, params })
+      // `runImmediately` makes a world in each document that already exists, before it answers.
+      if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+        for (const { id, origin } of opts.existing ?? []) {
+          handlers.get('Runtime.executionContextCreated')?.({
+            context: { id, name: params?.worldName, origin, auxData: { frameId: `f${id}` } },
+          })
+        }
+      }
       if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
       if (method === 'Runtime.evaluate') return { result: { value: opts.live ?? true } }
       return {}
@@ -20,7 +28,7 @@ function fakeSession(opts: { live?: boolean } = {}) {
   }
 }
 
-async function open(opts: { live?: boolean } = {}) {
+async function open(opts: Parameters<typeof fakeSession>[0] = {}) {
   const session = fakeSession(opts)
   const context = { newCDPSession: async () => session } as unknown as BrowserContext
   const page = { on: () => {} } as unknown as Page
@@ -83,6 +91,24 @@ describe('openRecordChannel', () => {
     expect(warnings).toEqual([
       "debug records from a frame of https://ads.example came through a channel set up after that frame's own scripts ran, so that frame could have dropped or altered them",
     ])
+  })
+
+  it('treats a document that existed before the setup as late, whatever its script says', async () => {
+    const { items, warnings, call } = await open({
+      existing: [{ id: 7, origin: 'https://widget.example' }],
+    })
+    call(record('from-existing'), 7)
+    expect(items).toHaveLength(1)
+    expect(warnings).toEqual([
+      expect.stringContaining('debug records from a frame of https://widget.example came through'),
+    ])
+  })
+
+  it('treats a world it never saw created as late', async () => {
+    const { items, warnings, call } = await open()
+    call(record('unknown'), 42)
+    expect(items).toHaveLength(1)
+    expect(warnings).toEqual([expect.stringContaining('a frame of an unknown origin')])
   })
 
   it('answers whether the isolated world of the main frame has met the main-world half', async () => {

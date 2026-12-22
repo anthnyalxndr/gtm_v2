@@ -68,6 +68,8 @@ describe.skipIf(!enabled)('a hostile page (needs Chromium from `pnpm browsers`)'
     async () => {
       const raw = await run('controller-drop')
       expect(eventNames(raw)).toEqual(['after_attack', 'in_frame'])
+      // The child frame's world was made for its new document, so nothing is reported as late.
+      expect(raw.errors).toEqual([expect.stringContaining('never requested container GTM-FIXTURE')])
       expect(raw.dataLayer.map((p) => p.value)).toEqual([{ event: 'after_attack' }])
     },
     60_000,
@@ -89,6 +91,16 @@ describe.skipIf(!enabled)('a hostile page (needs Chromium from `pnpm browsers`)'
         expect.objectContaining({ key: expect.objectContaining({ eventName: 'in_frame' }) }),
       ])
       expect(raw.records[0]!.capturedAt).toBeGreaterThanOrEqual(startedAt)
+      expect(raw.dataLayer.map((p) => p.value)).toEqual([{ event: 'after_attack' }])
+    },
+    60_000,
+  )
+
+  it.concurrent(
+    'cannot drop records by freezing the in-page arrays or poisoning property descriptors',
+    async () => {
+      const raw = await run('in-page-copy')
+      expect(eventNames(raw)).toEqual(['after_attack', 'in_frame'])
       expect(raw.dataLayer.map((p) => p.value)).toEqual([{ event: 'after_attack' }])
     },
     60_000,

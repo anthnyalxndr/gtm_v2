@@ -190,6 +190,10 @@ A hostile page cannot:
   properties, and ignores `toJSON`. It sets `capturedAt`, `pageUrl` and `pageTitle` after the
   record's own fields, so a record cannot choose its capture time or URL. The script is strict,
   so a getter of the page's that a copy calls cannot reach the hook's functions through `caller`.
+- Stop a record from reaching Node by breaking the in-page copy, for example by freezing
+  `__gtmPreviewRecords` or by putting a `get` field on `Object.prototype`. The hook hands each item
+  off before it writes the in-page copy, the copy may fail on its own, and its property
+  descriptors have no prototype.
 
 A hostile page can:
 
@@ -211,7 +215,10 @@ A hostile page can:
   frame from another site in a headed run; the headless shell does not. Such a frame is a target
   of its own, and the isolated half reaches it only after its scripts may have run, so the page
   may find the meeting node first. When a record comes through such a frame, the report warns
-  and names the frame's origin. A frame that keeps the isolated half from meeting the main-world
+  and names the frame's origin. Node decides which documents are late: a document whose
+  isolated world `runImmediately` made existed before the setup, and so does a world whose
+  creation Node never saw. It does not trust the document's own loading state, which a page can
+  reset with `document.open()`. A frame that keeps the isolated half from meeting the main-world
   half loses its records with no warning.
 
 After the start URL loads, `runSession` asks the isolated world of the main frame whether it met
