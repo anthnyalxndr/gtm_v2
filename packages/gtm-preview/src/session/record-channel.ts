@@ -17,12 +17,17 @@ export interface RecordChannelEvents {
   warn(message: string): void
 }
 
-/** A frame in which the two halves of the channel did not reach each other. */
+/**
+ * A frame in which the two halves of the channel did not reach each other, or in which items were
+ * still waiting after the check asked for them.
+ */
 export interface BrokenFrame {
   /** The page's main frame. */
   main: boolean
   /** How a warning names the frame, for example "a frame of https://example.com". */
   where: string
+  /** Items the frame still held, when its halves answered. Absent when they did not. */
+  held?: number
 }
 
 export interface RecordChannel {
@@ -77,9 +82,9 @@ export async function openRecordChannel(
   const install = async (session: CDPSession): Promise<Target> => {
     const worlds = new Map<string, { id: number; origin: string }>()
     const origins = new Map<number, string>()
-    // The last item number each context passed on. An item the main world handed off again,
-    // because it did not see that Node had it, comes with the same number and is dropped.
-    const lastSeq = new Map<number, number>()
+    // The item numbers each context passed on. An item the main world handed off again, because
+    // it did not see that Node had it, comes with the same number and is dropped.
+    const seen = new Map<number, Set<number>>()
     // Late is decided here, not by the page: a world created while the script was being added
     // comes from `runImmediately`, in a document whose scripts may already have run. Only a world
     // created afterwards, for a new document, ran before that document's scripts. A world whose
@@ -97,8 +102,10 @@ export async function openRecordChannel(
       if (name !== names.binding) return
       const parsed = parsePayload(payload)
       if (!parsed) return
-      if (parsed.seq <= (lastSeq.get(executionContextId) ?? -1)) return
-      lastSeq.set(executionContextId, parsed.seq)
+      let numbers = seen.get(executionContextId)
+      if (!numbers) seen.set(executionContextId, (numbers = new Set()))
+      if (numbers.has(parsed.seq)) return
+      numbers.add(parsed.seq)
       if (late.has(executionContextId) || !origins.has(executionContextId)) {
         const where = frameName(origins.get(executionContextId))
         if (!warned.has(where)) {
@@ -159,7 +166,9 @@ export async function openRecordChannel(
     }
   }
 
-  /** Every frame, of every target, where a ping found no answer, by frame id. */
+  // Frames already warned about for dropped items, so one frame gives one warning.
+  const dropWarned = new Set<string>()
+  /** Every frame, of every target, where a ping found no answer or items still held, by frame id. */
   const askAll = async () => {
     const broken = new Map<string, BrokenFrame>()
     const trees = await Promise.all(targets.map(treeOf))
@@ -172,11 +181,18 @@ export async function openRecordChannel(
         const { id } = node.frame
         if (!isRoot && roots.has(id)) return
         const world = target.worlds.get(id)
-        if (!(world && (await ping(target.session, world.id)))) {
-          broken.set(id, {
-            main: i === 0 && isRoot,
-            where: frameName(world?.origin ?? node.frame.securityOrigin),
-          })
+        const answer = world && (await ping(target.session, world.id))
+        const main = i === 0 && isRoot
+        const where = frameName(world?.origin ?? node.frame.securityOrigin)
+        if (!answer) broken.set(id, { main, where })
+        else {
+          if (answer.held > 0) broken.set(id, { main, where, held: answer.held })
+          if (answer.dropped > 0 && !dropWarned.has(where)) {
+            dropWarned.add(where)
+            events.warn(
+              `the page pushed more debug records and dataLayer pushes in ${where} than the tool could hold while they waited to be handed off, so some of them were dropped`,
+            )
+          }
         }
         for (const child of node.childFrames ?? []) await walk(child, false)
       }
@@ -203,18 +219,31 @@ interface FrameTree {
   childFrames?: FrameTree[]
 }
 
-/** Whether the main-world half answers the isolated world's ping in one frame. */
-async function ping(session: CDPSession, contextId: number): Promise<boolean> {
+/**
+ * The main-world half's answer to the isolated world's ping in one frame: how many items it still
+ * holds and how many it dropped. Undefined when it does not answer.
+ */
+async function ping(
+  session: CDPSession,
+  contextId: number,
+): Promise<{ held: number; dropped: number } | undefined> {
   try {
     const { result } = await session.send('Runtime.evaluate', {
-      expression: `globalThis[${JSON.stringify(CHANNEL_STATE)}]?.ping?.() === true`,
+      expression: `globalThis[${JSON.stringify(CHANNEL_STATE)}]?.ping?.() ?? null`,
       contextId,
       returnByValue: true,
     })
-    return result.value === true
+    return parseAnswer(result.value)
   } catch {
-    return false
+    return undefined
   }
+}
+
+/** A ping's answer, "<held> <dropped>", or undefined when it is not one. */
+export function parseAnswer(value: unknown): { held: number; dropped: number } | undefined {
+  if (typeof value !== 'string') return undefined
+  const match = /^(\d+) (\d+)$/.exec(value)
+  return match ? { held: Number(match[1]), dropped: Number(match[2]) } : undefined
 }
 
 /** `ask`, or `otherwise` if it has not answered within `CHANNEL_QUESTION_MS`. */

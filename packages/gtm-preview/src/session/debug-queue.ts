@@ -97,11 +97,12 @@ const MAX_HELD = 10_000
  *   window, and neither half runs again. The node would stay with the old document, where no
  *   listener fires, so before each hand-off it is adopted into the window's current document.
  *   Adopting keeps its listeners and does not put it in the tree.
- * - Every item carries a number, and the isolated world marks the node once Node has the item.
- *   An item that was not taken, for example because the push came so deep in the stack that the
- *   binding call overflowed it, is handed off again from a fresh task, and the items after it wait
- *   behind it, so the order and the capture time stay those of the push. Node drops a number it
- *   has already seen.
+ * - Every item carries a number, given when it is queued, and the isolated world marks the node
+ *   once Node has the item. An item that was not taken, for example because the push came so deep
+ *   in the stack that the binding call overflowed it, is handed off again from a microtask, then
+ *   from timers, and the items after it wait behind it, so the order and the capture time stay
+ *   those of the push. Node drops a number it has already seen. A copy that fails for any reason
+ *   but a stack overflow keeps only the record's type at once, so it cannot hold up the queue.
  *
  * What the page can still do is in AGENTS.md, "What a hostile page can do to the record stream".
  */
@@ -141,6 +142,10 @@ export function debugQueueInitScript(names: ChannelNames): string {
   const weakHas = WeakSet.prototype.has;
   const weakAdd = WeakSet.prototype.add;
   const delay = setTimeout;
+  const microtask = queueMicrotask;
+  const getProto = Object.getPrototypeOf;
+  const rangeErrorProto = RangeError.prototype;
+  const listen = EventTarget.prototype.addEventListener;
   const EventCtor = Event;
   const dispatch = EventTarget.prototype.dispatchEvent;
   const setData = describe(CharacterData.prototype, 'data').set;
@@ -180,7 +185,12 @@ export function debugQueueInitScript(names: ChannelNames): string {
   let tail = 0;
   let nextSeq = 0;
   let connected = false;
+  // Items dropped because the queue was full, which the isolated world's check reports to Node.
+  let dropped = 0;
+  // Whether a retry is pending, and when it was due. A page can cancel a timer of ours, so one that
+  // is long overdue counts as gone and the next push arms another.
   let timer = false;
+  let due = 0;
   let wait = 0;
   // True when Node has the item: the isolated world marks the node after its binding call returns.
   const handOff = (text, seq) => {
@@ -219,12 +229,25 @@ export function debugQueueInitScript(names: ChannelNames): string {
     wait = wait === 0 ? 1 : wait < 500 ? wait * 2 : 1000;
     schedule();
   };
+  // The first retry is a microtask: it runs on a fresh stack as soon as the current script ends,
+  // and no page script can cancel it. Only a hand-off the isolated world keeps refusing falls back
+  // to timers, with a growing delay.
   const schedule = () => {
-    if (timer || !connected) return;
-    try { apply(delay, win, [tick, wait]); timer = true; } catch {}
+    if (!connected) return;
+    const t = apply(now, Date, []);
+    if (timer && t < due + 1000) return;
+    try {
+      if (wait === 0) apply(microtask, win, [tick]);
+      else apply(delay, win, [tick, wait]);
+      timer = true;
+      due = t + wait;
+    } catch {}
   };
+  // The number is given here, after any page code the copy ran, so numbers follow hand-off order
+  // even when a getter of the page's pushed another item while this one was being copied.
   const enqueue = (e) => {
-    if (tail - head >= ${MAX_HELD}) return;
+    if (tail - head >= ${MAX_HELD}) { dropped++; return; }
+    e.seq = nextSeq++;
     queue[tail++] = e;
     if (!drain(false)) schedule();
   };
@@ -237,14 +260,19 @@ export function debugQueueInitScript(names: ChannelNames): string {
   // The isolated world's check: answer it, and hand off anything still waiting while the stack is
   // fresh, so an item a busy page left behind reaches Node by the end of the session. Only the
   // isolated half can send it, so it also says the two have met.
+  // The answer, in the node's text, says how many items are still waiting and how many were dropped.
   node.addEventListener(PING, () => {
     try {
       follow();
-      apply(dispatch, node, [new EventCtor(PONG)]);
       connect();
       if (!drain(true)) schedule();
+      apply(setData, node, [(tail - head) + ' ' + dropped]);
+      apply(dispatch, node, [new EventCtor(PONG)]);
     } catch {}
   });
+  // A document that goes away hands off what it still holds first. Capture, and added before any
+  // page script, so no listener of the page's runs before it on the window.
+  apply(listen, win, ['pagehide', () => { try { drain(true); } catch {} }, true]);
   if (found) {
     connected = true;
     node.dispatchEvent(new Event(HELLO));
@@ -358,7 +386,7 @@ export function debugQueueInitScript(names: ChannelNames): string {
   // Queue an item with its number, time and URL, copied now if the stack allows and later if not.
   const item = (kind, raw, pre) => {
     const e = create(null);
-    e.seq = nextSeq++;
+    e.seq = -1;
     e.kind = kind;
     e.raw = raw;
     e.pre = pre;
@@ -369,8 +397,18 @@ export function debugQueueInitScript(names: ChannelNames): string {
       e.text = build(e);
       e.built = true;
       e.raw = undefined;
-    } catch {
-      // A copy that a cycle or a BigInt stops fails again later, which gives the fallback then.
+    } catch (err) {
+      // Only a stack overflow is worth copying again from a fresh stack. A cycle, a BigInt or a
+      // getter that throws would fail again, so such a record keeps only its type, now.
+      let overflow = false;
+      try { overflow = getProto(err) === rangeErrorProto; } catch {}
+      if (!overflow) {
+        try {
+          e.text = fallback(e);
+          e.built = true;
+          e.raw = undefined;
+        } catch {}
+      }
     }
     enqueue(e);
   };
@@ -433,7 +471,8 @@ export function debugQueueInitScript(names: ChannelNames): string {
  *
  * It finds the main world's comment node, or leaves one for it, and passes every item that
  * arrives on that node to Node, marking the node once its binding call has returned. Its `ping`
- * asks the main-world half to answer through the node, which is how Node checks that the two still
+ * asks the main-world half to answer through the node, with how many items it still holds and how
+ * many it dropped (or null when nothing answers), which is how Node checks that the two still
  * reach each other in a frame. Node, not this script, decides whether a document was set up after
  * its own scripts ran: a page can make its document look as if it were still loading.
  */
@@ -465,12 +504,12 @@ export function isolatedChannelScript(names: ChannelNames): string {
   node.addEventListener(HELLO, () => { state.connected = true; });
   state.ping = () => {
     if (node.ownerDocument !== document) document.adoptNode(node);
-    let pong = false;
-    const onPong = () => { pong = true; };
+    let answer = null;
+    const onPong = () => { answer = node.data; };
     node.addEventListener(PONG, onPong);
     node.dispatchEvent(new Event(PING));
     node.removeEventListener(PONG, onPong);
-    return pong;
+    return answer;
   };
   // Putting the node in the document can run the main-world half at once, inside appendChild, so
   // it goes there only now that every listener is on it.

@@ -184,9 +184,12 @@ export async function runSession(
     // and again at the end, which also hands off anything a frame still held. Each warning once.
     const checkChannel = async (moment: string) => {
       for (const frame of await channel.check()) {
-        const message = frame.main
-          ? `the tool's debug record channel was not working in the page ${moment}, so debug records from it may be missing`
-          : `the tool's debug record channel was not working in ${frame.where} ${moment}, so debug records from that frame may be missing`
+        const where = frame.main ? 'the page' : frame.where
+        const from = frame.main ? 'from it' : 'from that frame'
+        const message =
+          frame.held === undefined
+            ? `the tool's debug record channel was not working in ${where} ${moment}, so debug records ${from} may be missing`
+            : `the tool's debug record channel still held items in ${where} ${moment} that it could not hand off, so debug records ${from} may be missing`
         if (!errors.includes(message)) errors.push(message)
       }
     }

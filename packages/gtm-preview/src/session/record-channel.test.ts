@@ -1,7 +1,13 @@
 import type { BrowserContext, Page } from 'playwright'
 import { describe, expect, it } from 'vitest'
 import { newChannelNames, type EmittedItem } from './debug-queue'
-import { frameName, openRecordChannel, parseItem, parsePayload } from './record-channel'
+import {
+  frameName,
+  openRecordChannel,
+  parseAnswer,
+  parseItem,
+  parsePayload,
+} from './record-channel'
 
 interface FakeFrame {
   id: string
@@ -11,8 +17,10 @@ interface FakeFrame {
 /** A CDP session whose events a test fires itself, and what was sent through it. */
 function fakeSession(
   opts: {
-    /** Isolated-world contexts that answer a ping. */
+    /** Isolated-world contexts that answer a ping, with nothing held or dropped. */
     answering?: Set<number>
+    /** What a context's ping returns, where it is not simply "0 0". */
+    answers?: Map<number, string>
     tree?: FakeFrame
     existing?: { id: number; origin: string; frameId?: string }[]
   } = {},
@@ -44,7 +52,10 @@ function fakeSession(
       }
       if (method === 'Page.getFrameTree') return { frameTree: toTree(opts.tree ?? { id: 'main' }) }
       if (method === 'Runtime.evaluate') {
-        return { result: { value: opts.answering?.has(params?.contextId as number) ?? false } }
+        const id = params?.contextId as number
+        return {
+          result: { value: opts.answers?.get(id) ?? (opts.answering?.has(id) ? '0 0' : null) },
+        }
       }
       return {}
     },
@@ -102,18 +113,23 @@ describe('openRecordChannel', () => {
     ])
   })
 
-  it('drops an item handed off again under a number it already passed on', async () => {
+  it('drops an item handed off again under a number it already passed on, and no other', async () => {
     const { items, call, world } = await open()
     world(1, 'https://example.test')
     world(2, 'https://example.test', 'child')
     call(record('first', 0), 1)
     call(record('first again', 0), 1)
     call(record('second', 1), 1)
+    // A lower number not yet seen is a different item, and is passed on.
+    call(record('late', 3), 1)
+    call(record('earlier', 2), 1)
     // Numbers belong to one document's world: another frame starts at 0 too.
     call(record('other frame', 0), 2)
     expect(items.map((i) => (i.value as { key: { eventName: string } }).key.eventName)).toEqual([
       'first',
       'second',
+      'late',
+      'earlier',
       'other frame',
     ])
   })
@@ -172,12 +188,41 @@ describe('openRecordChannel', () => {
     ])
   })
 
+  it('names a frame that still holds items, and warns once about dropped ones', async () => {
+    const tree = { id: 'main', childFrames: [{ id: 'child' }] }
+    const { world, channel, warnings } = await open({
+      tree,
+      answers: new Map([
+        [1, '0 3'],
+        [2, '5 0'],
+      ]),
+    })
+    world(1, 'https://example.test', 'main')
+    world(2, 'https://ads.example', 'child')
+    expect(await channel.check()).toEqual([
+      { main: false, where: 'a frame of https://ads.example', held: 5 },
+    ])
+    await channel.check()
+    expect(warnings).toEqual([
+      'the page pushed more debug records and dataLayer pushes in a frame of https://example.test than the tool could hold while they waited to be handed off, so some of them were dropped',
+    ])
+  })
+
   it('makes fresh random names for every session', () => {
     const a = newChannelNames()
     const b = newChannelNames()
     for (const key of Object.keys(a) as (keyof typeof a)[]) {
       expect(a[key]).not.toBe(b[key])
       expect(a[key]).toMatch(/[0-9a-f]{24}$/)
+    }
+  })
+})
+
+describe('parseAnswer', () => {
+  it('reads the held and dropped counts and nothing else', () => {
+    expect(parseAnswer('2 7')).toEqual({ held: 2, dropped: 7 })
+    for (const value of [null, true, '', '2', '2 x', '-1 0', ' 2 7', 27]) {
+      expect(parseAnswer(value)).toBeUndefined()
     }
   })
 })

@@ -166,6 +166,75 @@ describe.skipIf(!enabled)('a hostile page (needs Chromium from `pnpm browsers`)'
   )
 
   it.concurrent(
+    'keeps a record whose copy runs a getter that pushes another one',
+    async () => {
+      const raw = await run('none', {
+        afterLoad: async (page) => {
+          await page.evaluate(() => {
+            const queue = (
+              window as unknown as {
+                'google.tagmanager.debugui2.queue': { push: (r: unknown) => void }
+              }
+            )['google.tagmanager.debugui2.queue']
+            queue.push({
+              messageType: 'EVENT_STARTED',
+              key: { eventName: 'outer' },
+              get extra() {
+                queue.push({ messageType: 'EVENT_STARTED', key: { eventName: 'inner' } })
+                return 1
+              },
+            })
+          })
+        },
+      })
+      // The push made during the copy is queued first, so it comes first.
+      expect(eventNames(raw).filter((n) => n === 'inner' || n === 'outer')).toEqual([
+        'inner',
+        'outer',
+      ])
+    },
+    60_000,
+  )
+
+  it.concurrent(
+    'is not held up by a record it cannot copy when the page cancels every timer',
+    async () => {
+      let waited: string | undefined
+      const raw = await run('none', {
+        afterLoad: async (page, ctx) => {
+          waited = await ctx
+            .waitForRecord(
+              (r) => r.key?.eventName === 'after_cancel',
+              () =>
+                page.evaluate(() => {
+                  const queue = (
+                    window as unknown as {
+                      'google.tagmanager.debugui2.queue': { push: (r: unknown) => void }
+                    }
+                  )['google.tagmanager.debugui2.queue']
+                  const cyclic: Record<string, unknown> = { messageType: 'CYCLIC' }
+                  cyclic.self = cyclic
+                  queue.push(cyclic)
+                  for (let id = 0; id < 100_000; id++) clearTimeout(id)
+                  queue.push({ messageType: 'EVENT_STARTED', key: { eventName: 'after_cancel' } })
+                }),
+              1500,
+            )
+            .then(
+              () => 'resolved',
+              (err: Error) => err.message,
+            )
+        },
+      })
+      expect(waited).toBe('resolved')
+      expect(raw.records).toContainEqual(
+        expect.objectContaining({ messageType: 'CYCLIC', unserialisable: true }),
+      )
+    },
+    60_000,
+  )
+
+  it.concurrent(
     'keeps records pushed close to the stack limit, in order and with their own capture time',
     async () => {
       // d is how many frames above the deepest one the push was made from. A push that threw in the

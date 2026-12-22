@@ -77,7 +77,8 @@ vi.mock('playwright', () => {
           })
         }
         if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
-        if (method === 'Runtime.evaluate') return { result: { value: fake.channelLive } }
+        if (method === 'Runtime.evaluate')
+          return { result: { value: fake.channelLive ? '0 0' : null } }
         return {}
       },
     }

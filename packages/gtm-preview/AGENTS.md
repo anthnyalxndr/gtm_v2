@@ -179,11 +179,16 @@ How a record reaches Node:
   Neither half runs again then, and the node stays with the old document, where no listener
   fires. So before each hand-off, and on each check, the node is adopted into the window's current
   document. Adopting keeps its listeners and does not put it in the tree.
-- Every item carries a number, and the isolated world marks the node once its binding call has
-  returned. An item that was not taken is handed off again from a fresh task, with a growing
+- Every item carries a number, given when it is queued, after any getter of the page's that the
+  copy ran. The isolated world marks the node once its binding call has returned. An item that
+  was not taken is handed off again, first from a microtask and then from timers with a growing
   delay up to a second, and the items after it wait behind it. The order and the capture time
-  stay those of the push, and Node drops a number it has already seen. This covers a push made so
-  deep in the stack that the binding call overflows it.
+  stay those of the push, and Node drops only a number it has already seen. This covers a push
+  made so deep in the stack that the binding call overflows it. A page can cancel the timers but
+  not the microtask, and a timer long overdue is replaced at the next push. A document that goes
+  away hands off what it still holds on `pagehide`.
+- A copy that fails for any reason but a stack overflow, such as a cycle, a BigInt or a getter
+  that throws, keeps only the record's type at once, so it cannot hold up the queue.
 - A `CustomEvent` on `window` or `document`, even under a random name, would not be enough. Such
   an event passes through objects the page can reach, so a capture listener the page added first
   can stop it, and the page can dispatch one of its own.
@@ -226,6 +231,9 @@ A hostile page can:
   the limit can overflow before the hook has even queued the item, and the record is gone with no
   warning. `test/hostile-page.integration.test.ts` measures this: of about 300 pushes made from
   each frame up from the limit, at most the deepest is lost. Before the retry, dozens were.
+- Make the tool drop records by pushing more than 10,000 items while the two halves cannot pass
+  them on, for example before they have met. The main world holds at most 10,000 and drops the
+  rest. The check reports how many were dropped, and `errors` then says that some were.
 - Drop or alter the records of a frame that runs in another process. Chromium does that for a
   frame from another site in a headed run; the headless shell does not. Such a frame is a target
   of its own, and the isolated half reaches it only after its scripts may have run, so the page
@@ -241,9 +249,11 @@ Popups the page opens get neither half of the channel, so records from a popup a
 at all, and nothing warns about it.
 
 After the start URL loads, and again when the session ends, `runSession` asks every frame's
-isolated world whether the main-world half still answers it. A frame that does not answer twice,
-200 ms apart, is named in `errors`: the main frame as "the page", any other by its origin. Asking
-also hands off what a frame still holds, so items a busy page left waiting reach Node by then.
+isolated world whether the main-world half still answers it. Asking also hands off what a frame
+still holds, so items a busy page left waiting reach Node by then. The answer says how many items
+are still waiting and how many were dropped. `errors` names a frame that does not answer twice,
+200 ms apart, or that still holds items both times: the main frame as "the page", any other by
+its origin.
 
 ## Tech stack
 
